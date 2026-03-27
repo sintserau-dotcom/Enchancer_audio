@@ -1,0 +1,114 @@
+import numpy as np
+import noisereduce as nr
+from pedalboard import (
+    Compressor,
+    Gain,
+    HighShelfFilter,
+    Limiter,
+    LowShelfFilter,
+    NoiseGate,
+    PeakFilter,
+    Pedalboard,
+    Reverb,
+)
+from shared.audio_io import load_audio, write_audio
+
+class AudioRestorer:
+    def __init__(self, input_path, output_path):
+        self.input_path = input_path
+        self.output_path = output_path
+        self.audio, self.sr = load_audio(input_path, sr=None, mono=False)
+        if self.audio.dtype != np.float32:
+            self.audio = self.audio.astype(np.float32)
+        if self.audio.ndim == 1:
+            self.audio = np.stack([self.audio, self.audio], axis=0)
+        elif self.audio.ndim == 2 and self.audio.shape[0] > 2:
+            self.audio = self.audio[:2, :]
+        self.audio = self.audio.T
+
+    def reduce_noise(self, prop_decrease=0.3):
+        reduced = np.zeros_like(self.audio)
+        for ch in range(self.audio.shape[1]):
+            y = self.audio[:, ch]
+            y_nr = nr.reduce_noise(
+                y=y, sr=self.sr, stationary=False,
+                prop_decrease=prop_decrease,
+                freq_mask_smooth_hz=200, time_mask_smooth_ms=30)
+            n = len(y)
+            Y_orig = np.fft.rfft(y)
+            Y_nr = np.fft.rfft(y_nr)
+            freqs = np.fft.rfftfreq(n, d=1.0 / self.sr)
+            hf = freqs > 8000
+            Y_mix = Y_nr.copy()
+            Y_mix[hf] = 0.7 * Y_orig[hf] + 0.3 * Y_nr[hf]
+            reduced[:, ch] = np.fft.irfft(Y_mix, n=n)
+        self.audio = reduced.astype(np.float32)
+        return self
+
+    def apply_pedalboard(self, board):
+        audio_pb = np.ascontiguousarray(self.audio.T, dtype=np.float32)
+        processed = board(audio_pb, self.sr)
+        self.audio = processed.T
+        return self
+
+    def save(self):
+        out = self.audio.copy()
+        mx = np.max(np.abs(out))
+        if mx > 1.0:
+            out = out / mx * 0.95
+        write_audio(self.output_path, out.astype(np.float32), self.sr, subtype="PCM_16")
+
+    def process(self, settings):
+        board = Pedalboard([])
+
+        if settings.get("noise_reduction", False):
+            self.reduce_noise(prop_decrease=settings.get("noise_prop", 0.4))
+
+        gt = settings.get("gate_threshold", -80)
+        if settings.get("gate_enabled", False) and -75 < gt < -10:
+            board.append(NoiseGate(
+                threshold_db=gt,
+                ratio=settings.get("gate_ratio", 2),
+                attack_ms=settings.get("gate_attack", 5.0),
+                release_ms=settings.get("gate_release", 200.0)))
+
+        if settings.get("deesser", False):
+            board.append(PeakFilter(cutoff_frequency_hz=7000, gain_db=-4, q=8))
+
+        for key, freq, cls, kw in [
+            ("eq_bass_gain", 120, LowShelfFilter, {}),
+            ("eq_mid_gain", 1000, PeakFilter, {"q": 1.0}),
+            ("eq_high_gain", 6000, HighShelfFilter, {}),
+        ]:
+            g = settings.get(key, 0)
+            if g != 0:
+                board.append(cls(cutoff_frequency_hz=freq, gain_db=g, **kw))
+
+        ct = settings.get("compressor_threshold", 0)
+        if ct < 0:
+            board.append(Compressor(
+                threshold_db=ct,
+                ratio=settings.get("compressor_ratio", 3),
+                attack_ms=settings.get("compressor_attack", 10),
+                release_ms=settings.get("compressor_release", 250)))
+
+        if settings.get("exciter_drive", 1.0) > 1.0:
+            board.append(Gain(gain_db=settings["exciter_drive"] * 2))
+
+        rw = settings.get("reverb_wet", 0)
+        if rw > 0:
+            board.append(Reverb(
+                room_size=settings.get("reverb_room_size", 0.3),
+                wet_level=rw, dry_level=1.0 - rw))
+
+        lt = settings.get("limiter_threshold", -0.5)
+        if lt < 0:
+            board.append(Limiter(threshold_db=lt, release_ms=80))
+
+        self.apply_pedalboard(board)
+        self.save()
+
+
+# ─────────────────────────────────────────────
+#  REALTIME EQ ENGINE
+# ─────────────────────────────────────────────

@@ -1,0 +1,22 @@
+__pycache__/
+*.py[cod]
+
+.venv/
+venv/
+env/
+
+logs/
+separated/
+.tmp_tests/
+tmp_*/
+.tmp_*/
+
+*.wav
+*.mp3
+*.flac
+
+Microsoft/
+ui/новый 1.txt
+
+.idea/
+.vscode/
