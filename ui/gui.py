@@ -689,10 +689,10 @@ class AudioEnhancerGUI:
         try:
             import torch
             has_cuda = torch.cuda.is_available()
-            dev_text = f"рџ–Ґ GPU: {'вњ“ ' + torch.cuda.get_device_name(0) if has_cuda else 'вњ— CPU (РјРµРґР»РµРЅРЅРµРµ РІ 5-10x)'}"
+            dev_text = f"🖥 GPU: {'✓ ' + torch.cuda.get_device_name(0) if has_cuda else '✕ CPU (медленнее в 5-10x)'}"
             dev_color = Theme.SUCCESS if has_cuda else Theme.WARN
         except Exception:
-            dev_text = "вљ  torch РЅРµ РЅР°Р№РґРµРЅ"
+            dev_text = "⚠ torch не найден"
             dev_color = Theme.DANGER
 
         ttk.Label(c, text="Разделение на стемы (Demucs)",
@@ -1004,7 +1004,7 @@ class AudioEnhancerGUI:
         cb2.pack(anchor=tk.W)
         ToolTip(cb2, "44100→48000→44100\nРазмывает спектральный паттерн генератора")
 
-        cb3 = ttk.Checkbutton(g2, text="Микро-питч (±центов, незаметно)", variable=self.ad_micro_pitch)
+        cb3 = ttk.Checkbutton(g2, text="Микро-питч (± центов, незаметно)", variable=self.ad_micro_pitch)
         cb3.pack(anchor=tk.W, pady=(4, 0))
         ToolTip(cb3, "Сдвигает высоту на ±5 центов.\nНе слышно, но меняет спектр каждой ноты")
 
@@ -1018,7 +1018,7 @@ class AudioEnhancerGUI:
 
         cb4 = ttk.Checkbutton(g2, text="Микро-темп (0.2%)", variable=self.ad_micro_tempo)
         cb4.pack(anchor=tk.W, pady=(4, 0))
-        ToolTip(cb4, "Меняет темп на 0.2%.\nНе слышно, меняет временнýю структуру.")
+        ToolTip(cb4, "Меняет темп на 0.2%.\nНе слышно, меняет временную структуру.")
 
         # Правая колонка
         right = ttk.Frame(main)
