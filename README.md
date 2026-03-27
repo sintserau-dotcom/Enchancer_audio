@@ -1,48 +1,82 @@
-# Audio App Full
+# Audio Restorer + AI
 
-Desktop Python application for audio restoration and AI stem separation.
+Десктопное Python-приложение для восстановления аудио, базового мастеринга, анализа трека и AI-разделения на стемы.
 
-## Features
+Программа объединяет несколько сценариев в одном интерфейсе:
 
-- Audio restoration and cleanup
-- AI stem separation with Demucs
-- Realtime EQ and basic processing
-- Track analysis tools
-- Tkinter desktop UI
+- очистка и восстановление аудио;
+- эквализация, компрессия, лимитер и лёгкие эффекты;
+- анализ спектра и автоматические рекомендации;
+- разделение трека на `vocals`, `drums`, `bass`, `other` через Demucs;
+- сведение стемов;
+- режим `anti-detect` для дополнительной постобработки;
+- встроенные проверки окружения и smoke-тесты.
 
-## Requirements
+## Для кого
 
-- Python 3.11+
-- `tkinter`
-- Dependencies from `requirements.txt`
+Проект подойдёт, если нужно:
 
-## Install
+- почистить экспорт после генеративных сервисов;
+- быстро получить стемы для ремикса или сведения;
+- сравнить исходник и обработанную версию;
+- вручную подобрать базовые настройки без перехода между несколькими программами.
+
+## Быстрый старт
 
 ```powershell
 python -m venv .venv
 .\.venv\Scripts\Activate.ps1
 pip install -r requirements.txt
-```
-
-## Run
-
-```powershell
 python main.py
 ```
 
-Or use:
+Альтернативно можно использовать:
 
 ```powershell
 .\start.ps1
 ```
 
-On Windows CMD:
+или в `cmd`:
 
 ```bat
 run.bat
 ```
 
-## Notes
+## Зависимости
 
-- Demucs models are downloaded automatically on first use.
-- Output stems and logs are intentionally excluded from git.
+Основные зависимости перечислены в [`requirements.txt`](./requirements.txt):
+
+- `librosa`
+- `matplotlib`
+- `noisereduce`
+- `numpy`
+- `pedalboard`
+- `pygame-ce`
+- `scipy`
+- `soundfile`
+- `torch`
+- `torchaudio`
+- `demucs`
+
+`tkinter` ставится вместе с обычной установкой Python для Windows.
+
+## Проверено перед публикацией
+
+Локально были выполнены:
+
+- `python -m unittest tests.smoke_test`
+- `python system_check.py`
+
+Обе проверки прошли успешно в текущем окружении.
+
+## Документация
+
+- [Описание программы](./docs/PROGRAM_DESCRIPTION.md)
+- [Установка и запуск](./docs/INSTALLATION.md)
+- [Структура проекта](./docs/PROJECT_STRUCTURE.md)
+
+## Примечания
+
+- Модели Demucs скачиваются автоматически при первом использовании AI-разделения.
+- Логи, результаты разделения, временные файлы и аудиоартефакты исключены из git через [`.gitignore`](./.gitignore).
+- В части GUI сейчас видны признаки проблемы с кодировкой текстовых строк. Это не сломало тесты, но визуальный текст интерфейса перед публичным релизом стоит отдельно перепроверить вручную.
