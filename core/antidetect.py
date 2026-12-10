@@ -6,13 +6,16 @@ from scipy import signal
 from shared.audio_io import load_audio
 
 class AntiDetectProcessor:
-    """Комплекс мер для маскировки AI-происхождения аудио.
-    Версия 2: щадящие параметры, минимальное влияние на качество."""
+    """Дополнительная постобработка аудио с мягкими параметрами.
+
+    Эти эффекты меняют сигнал, но не гарантируют изменения результатов
+    каких-либо систем распознавания происхождения аудио.
+    """
 
     def __init__(self, path):
         self.audio, self.sr = load_audio(path, sr=None, mono=False)
         if self.audio.ndim == 1:
-            self.audio = np.stack([self.audio, self.audio])
+            self.audio = self.audio[np.newaxis, :]
         self.original_peak = np.max(np.abs(self.audio))
 
     def resample_chain(self, intermediate_sr=48000):
@@ -91,9 +94,8 @@ class AntiDetectProcessor:
         return self
 
     def stereo_humanize(self, amount=0.001):
-        """Микро-разница между каналами.
-        v2: задержка уменьшена с 3мс до 1мс, громкость ±0.15 дБ (было ±0.5)."""
-        if self.audio.shape[0] < 2:
+        """Apply a very small inter-channel delay and level variation to stereo."""
+        if self.audio.shape[0] != 2:
             return self
 
         n = self.audio.shape[1]
@@ -142,55 +144,55 @@ class AntiDetectProcessor:
         return self
 
     def process(self, settings, log_cb=None):
-        """Применяет выбранные методы антидетекта."""
+        """Apply the selected optional post-processing effects."""
         def log(msg):
             if log_cb:
                 log_cb(msg)
 
         log("═" * 50)
-        log("🔒 АНТИДЕТЕКТ v2 (щадящий режим)")
+        log("Дополнительная постобработка")
         log("═" * 50)
 
-        if settings.get('strip_metadata', True):
-            log("  ✓ Очистка метаданных")
-
         if settings.get('resample', True):
-            log(f"  ✓ Ресемплинг HQ: {self.sr} → 48000 → {self.sr}")
-            self.resample_chain()
+            intermediate_sr = 96000 if self.sr == 48000 else 48000
+            log(f"  ✓ Ресемплинг: {self.sr} → {intermediate_sr} → {self.sr} Hz")
+            self.resample_chain(intermediate_sr=intermediate_sr)
 
         if settings.get('micro_pitch', True):
-            cents = min(settings.get('pitch_cents', 3), 8)  # ограничиваем
-            log(f"  ✓ Микро-питч: ±{cents} центов")
+            cents = max(0.0, min(float(settings.get('pitch_cents', 3)), 8.0))
+            log(f"  ✓ Сдвиг высоты тона: случайно ±{cents:g} центов")
             self.micro_pitch_shift(cents)
 
         if settings.get('micro_tempo', False):
-            factor = settings.get('tempo_factor', 0.999)
-            # Ограничиваем диапазон
+            factor = float(settings.get('tempo_factor', 0.999))
             factor = max(0.997, min(1.003, factor))
-            log(f"  ✓ Микро-темп: ×{factor}")
+            log(f"  ✓ Изменение темпа: коэффициент {factor:.4f}")
             self.micro_time_stretch(factor)
 
         if settings.get('analog', True):
-            warmth = min(settings.get('warmth', 0.15), 0.4)  # ограничиваем
-            noise = settings.get('analog_noise', -72)
-            log(f"  ✓ Аналог: warmth={warmth:.2f}, шум={noise}дБ")
+            warmth = max(0.0, min(float(settings.get('warmth', 0.15)), 0.4))
+            noise = float(settings.get('analog_noise', -72))
+            log(f"  ✓ Нелинейное насыщение: {warmth:.2f}, фильтрованный шум {noise:g} dB")
             self.add_analog_character(warmth=warmth, noise_level=noise)
 
         if settings.get('room_tone', True):
-            level = min(settings.get('room_level', -65), -50)  # не громче -50
-            log(f"  ✓ Room tone: {level} дБ")
+            level = min(float(settings.get('room_level', -65)), -50.0)
+            log(f"  ✓ Добавление тихого полосового шума: {level:g} dB")
             self.add_room_tone(level=level)
 
         if settings.get('stereo_humanize', True):
-            log("  ✓ Стерео гуманизация (мягкая)")
-            self.stereo_humanize(amount=0.001)
+            if self.audio.shape[0] == 2:
+                log("  ✓ Небольшая задержка и разница уровня между L/R")
+                self.stereo_humanize(amount=0.001)
+            else:
+                log("  · Stereo-эффект пропущен: вход не является двухканальным")
 
         if settings.get('vinyl', False):
-            log("  ✓ Виниловая текстура (минимальная)")
+            log("  ✓ Добавление лёгкой виниловой окраски")
             self.apply_vinyl_texture()
 
         if settings.get('dither', True):
-            log("  ✓ TPDF дитеринг 24-bit")
+            log("  ✓ TPDF-дитеринг для 24-bit WAV")
             self.dither(bits=24)
 
         # Восстановление оригинальной громкости

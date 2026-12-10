@@ -2,84 +2,56 @@
 
 ## Требования
 
-- Windows
-- Python 3.11+
-- установленный `tkinter`
+- Windows;
+- Python 3.11+ с `tkinter`;
+- подключение к интернету для установки зависимостей и первоначальной загрузки модели Demucs.
 
-## Установка зависимостей
-
-Рекомендуемый способ:
+## Установка
 
 ```powershell
 python -m venv .venv
 .\.venv\Scripts\Activate.ps1
-pip install -r requirements.txt
+python -m pip install --upgrade pip
+python -m pip install -r requirements.txt
 ```
 
-Если PowerShell блокирует активацию:
+При первом разделении Demucs загрузит выбранную модель. Пакеты `torch` и `torchaudio` большие; установка может занять время. Если PowerShell блокирует активацию окружения:
 
 ```powershell
 Set-ExecutionPolicy -Scope Process Bypass
 .\.venv\Scripts\Activate.ps1
 ```
 
-## Что ставится
-
-Из [`requirements.txt`](../requirements.txt) устанавливаются:
-
-- `librosa` для загрузки, ресемплинга и части DSP-операций
-- `matplotlib` для графиков в интерфейсе
-- `noisereduce` для шумоподавления
-- `numpy` для численных операций
-- `pedalboard` для аудиоэффектов
-- `pygame-ce` для воспроизведения аудио в GUI
-- `scipy` для фильтров и спектрального анализа
-- `soundfile` для чтения и записи аудио
-- `torch` и `torchaudio` для работы AI-моделей
-- `demucs` для разделения на стемы
-
-## Запуск приложения
-
-Основной способ:
+## Запуск
 
 ```powershell
 python main.py
 ```
 
-Скрипты-обёртки:
-
-```powershell
-.\start.ps1
-```
-
-```bat
-run.bat
-```
+Альтернативные скрипты: `start.ps1` (PowerShell) и `run.bat` (`cmd`).
 
 ## Проверка окружения
-
-Можно выполнить:
 
 ```powershell
 python system_check.py
 ```
 
-Команда покажет:
-
-- версию Python;
-- платформу;
-- статус импорта зависимостей.
+Диагностика выводит версии Python/платформы и статус импорта зависимостей.
 
 ## Тесты
 
-Для быстрой локальной проверки:
+Локальный набор core-тестов использует отдельный ограниченный набор зависимостей:
 
 ```powershell
-python -m unittest tests.smoke_test
+python -m pip install -r requirements-test.txt
+python -m unittest discover -s tests -v
 ```
 
-## Важные замечания
+Те же тесты запускаются GitHub Actions на Windows/Python 3.11.
 
-- При первом использовании Demucs модель может скачиваться автоматически.
-- Папки `logs/`, `separated/`, `.tmp_tests/` и временные аудиофайлы не должны коммититься в репозиторий.
-- Если у пользователя нет `tkinter`, GUI не запустится даже при установленных pip-зависимостях.
+## Примечания
+
+- Для интерфейса требуется `tkinter`, который поставляется с обычной установкой Python для Windows.
+- Восстановление и Demucs принимают mono/stereo. Для surround-файла сначала выполните явный downmix в стерео.
+- LUFS/LRA не рассчитываются для слишком коротких клипов и файлов с неизвестной многоканальной раскладкой.
+- Папки `logs/`, `separated/`, `.tmp_tests/` и временные аудиофайлы не следует коммитить.

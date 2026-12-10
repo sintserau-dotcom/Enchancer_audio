@@ -9,6 +9,7 @@ def run_system_check():
         "matplotlib",
         "noisereduce",
         "numpy",
+        "pyloudnorm",
         "pedalboard",
         "pygame",
         "scipy",

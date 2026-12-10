@@ -1,11 +1,13 @@
-librosa
-matplotlib
-noisereduce
-numpy
-pedalboard
-pygame-ce
-scipy
-soundfile
-torch
-torchaudio
-demucs
+# Runtime dependencies tested with Python 3.11 on Windows.
+librosa>=0.10.2,<0.12
+matplotlib>=3.8,<4
+noisereduce>=3.0.3,<4
+numpy>=1.26,<2.3
+pedalboard>=0.9.17,<1
+pygame-ce>=2.5,<3
+pyloudnorm>=0.1.1,<0.3
+scipy>=1.11,<2
+soundfile>=0.12,<1
+torch>=2.2,<3
+torchaudio>=2.2,<3
+demucs>=4.0.1,<5

@@ -1,4 +1,5 @@
 import os
+import queue
 import subprocess
 import tempfile
 import threading
@@ -7,7 +8,6 @@ import logging
 import tkinter as tk
 from tkinter import filedialog, messagebox, scrolledtext, ttk
 
-import librosa
 import numpy as np
 
 try:
@@ -37,7 +37,10 @@ from core.restorer import AudioRestorer
 from core.realtime_eq import RealtimeEQ
 from core.separator import AIStemSeparator
 from core.antidetect import AntiDetectProcessor
+from core.mixer import mix_stems
 from shared.audio_io import get_audio_duration, load_audio, write_audio
+from shared.loudness import measure_loudness
+from shared.spectral import average_power_spectrum
 from shared.system_check import run_system_check
 
 LOGGER = logging.getLogger(__name__)
@@ -73,7 +76,7 @@ class AudioEnhancerGUI:
         self.eq_high_gain = tk.DoubleVar(value=0.0)
         self.compressor_threshold = tk.DoubleVar(value=-18)
         self.compressor_ratio = tk.DoubleVar(value=3)
-        self.exciter_drive = tk.DoubleVar(value=1.0)
+        self.output_gain_db = tk.DoubleVar(value=0.0)
         self.reverb_wet = tk.DoubleVar(value=0.0)
         self.reverb_room_size = tk.DoubleVar(value=0.3)
         self.limiter_threshold = tk.DoubleVar(value=-0.5)
@@ -81,7 +84,7 @@ class AudioEnhancerGUI:
         # ── Микшер ──
         self.stem_paths = {}
         self.stem_volumes = {}
-        for stem in ['vocals', 'drums', 'bass', 'other']:
+        for stem in ['vocals', 'drums', 'bass', 'other', 'guitar', 'piano']:
             self.stem_paths[stem] = tk.StringVar()
             self.stem_volumes[stem] = tk.DoubleVar(value=1.0)
         self.mix_output_path = tk.StringVar()
@@ -89,7 +92,6 @@ class AudioEnhancerGUI:
         # ── Антидетект ──
         self.ad_input = tk.StringVar()
         self.ad_output = tk.StringVar()
-        self.ad_strip_meta = tk.BooleanVar(value=True)
         self.ad_resample = tk.BooleanVar(value=True)
         self.ad_micro_pitch = tk.BooleanVar(value=True)
         self.ad_pitch_cents = tk.DoubleVar(value=5)
@@ -117,6 +119,8 @@ class AudioEnhancerGUI:
         self._last_position = 0.0
         self._play_start_time = 0.0
         self._play_offset = 0.0
+        self._playback_lock = threading.RLock()
+        self._playback_generation = 0
 
         # ── Realtime EQ ──
         self._rteq = RealtimeEQ()
@@ -127,27 +131,128 @@ class AudioEnhancerGUI:
         self._rteq_offset = 0.0
         self._rteq_debounce_id = None
         self._rteq_auto = tk.BooleanVar(value=True)
+        self._rteq_request_id = 0
+        self._rteq_loading = False
+        self._rteq_load_callbacks = []
+        self._mix_request_id = 0
         self._busy_tasks = set()
+        self._task_lock = threading.Lock()
+        self._ui_queue = queue.Queue()
+        self._closing = False
+        self._system_check_running = False
 
         # ══ СТРОИТЬ UI ТОЛЬКО ПОСЛЕ ВСЕХ ПЕРЕМЕННЫХ ══
         self._build_ui()
+        self.root.protocol("WM_DELETE_WINDOW", self._on_close)
+        self.root.after(20, self._process_ui_queue)
 
     # ── Утилиты ────────────────────────────────
     def _ui(self, fn, *a, **kw):
-        self.root.after(0, lambda: fn(*a, **kw))
+        """Run UI work on the Tk thread without calling Tcl from workers."""
+        if threading.current_thread() is threading.main_thread():
+            if not self._closing:
+                fn(*a, **kw)
+        elif not self._closing:
+            self._ui_queue.put((fn, a, kw))
+
+    def _process_ui_queue(self):
+        if self._closing:
+            return
+        while True:
+            try:
+                fn, args, kwargs = self._ui_queue.get_nowait()
+            except queue.Empty:
+                break
+            try:
+                fn(*args, **kwargs)
+            except tk.TclError:
+                LOGGER.debug("Discarding UI update after widget teardown", exc_info=True)
+            except Exception:
+                LOGGER.exception("UI update failed")
+        try:
+            self.root.after(20, self._process_ui_queue)
+        except tk.TclError:
+            self._closing = True
+
+    def _on_close(self):
+        self._closing = True
+        self._invalidate_playback()
+        if PLAYER == "pygame":
+            with self._playback_lock:
+                try:
+                    pygame.mixer.music.stop()
+                    pygame.quit()
+                except Exception:
+                    pass
+        self._rteq.cleanup()
+        self.root.destroy()
 
     def _status(self, msg, color=Theme.FG_DIM):
         self._ui(self.status_bar.config, text=f"  {msg}", foreground=color)
 
     def _begin_task(self, name):
-        if name in self._busy_tasks:
-            self._status("Задача уже выполняется", Theme.WARN)
-            return False
-        self._busy_tasks.add(name)
+        with self._task_lock:
+            if name in self._busy_tasks:
+                self._status("Задача уже выполняется", Theme.WARN)
+                return False
+            self._busy_tasks.add(name)
         return True
 
     def _end_task(self, name):
-        self._busy_tasks.discard(name)
+        with self._task_lock:
+            self._busy_tasks.discard(name)
+
+    def _invalidate_playback(self):
+        """Cancel all owners of pygame.mixer.music and return a new generation."""
+        with self._playback_lock:
+            self._playback_generation += 1
+            self._play_id += 1
+            self._playing = False
+            self._rteq_request_id += 1
+            self._rteq_playing = False
+            self._rteq_load_callbacks.clear()
+            self._mix_request_id += 1
+            if PLAYER == "pygame":
+                try:
+                    pygame.mixer.music.stop()
+                except Exception:
+                    pass
+            generation = self._playback_generation
+        for label_name in ("play_lbl", "rteq_status", "mix_lbl"):
+            label = getattr(self, label_name, None)
+            if label is not None:
+                self._ui(label.config, text="")
+        return generation
+
+    def _playback_is_current(self, generation):
+        with self._playback_lock:
+            return generation == self._playback_generation and not self._closing
+
+    def _start_pygame_playback(self, path, generation, position=0.0):
+        with self._playback_lock:
+            if generation != self._playback_generation or self._closing:
+                return False
+            pygame.mixer.music.load(path)
+            if generation != self._playback_generation or self._closing:
+                return False
+            pygame.mixer.music.play()
+            if position > 0.5:
+                try:
+                    pygame.mixer.music.set_pos(position)
+                except Exception:
+                    pass
+            return True
+
+    def _pygame_playback_busy(self, generation):
+        with self._playback_lock:
+            if generation != self._playback_generation or self._closing:
+                return False
+            return pygame.mixer.music.get_busy()
+
+    def _stop_pygame_playback_if_current(self, generation):
+        with self._playback_lock:
+            if generation == self._playback_generation and not self._closing:
+                pygame.mixer.music.stop()
 
     @staticmethod
     def _fmt(s):
@@ -191,7 +296,7 @@ class AudioEnhancerGUI:
             ("ai_frame", "🤖 AI Стемы", self._tab_ai),
             ("mix_frame", "🎚 Сведение", self._tab_mix),
             ("analyze_frame", "🔍 Анализ", self._tab_analyze),
-            ("ad_frame", "🔒 Анти-детект", self._tab_antidetect),
+            ("ad_frame", "✨ Постобработка", self._tab_antidetect),
             ("system_frame", "🧪 Система", self._tab_system),
         ]:
             f = ttk.Frame(nb)
@@ -210,9 +315,9 @@ class AudioEnhancerGUI:
         c = ttk.Frame(self.restore_frame, padding=16)
         c.pack(fill=tk.BOTH, expand=True)
 
-        ttk.Label(c, text="Удаление артефактов Suno AI",
+        ttk.Label(c, text="Восстановление аудио",
                   style="Header.TLabel").pack(anchor=tk.W, pady=(0, 2))
-        ttk.Label(c, text="Мягкая очистка: шум, щелчки, сибилянты — с сохранением яркости",
+        ttk.Label(c, text="Шумоподавление, noise gate и ослабление резких верхних частот",
                   style="Sub.TLabel").pack(anchor=tk.W, pady=(0, 12))
 
         # Файлы
@@ -248,11 +353,11 @@ class AudioEnhancerGUI:
         ToolTip(cb2, "Заглушает тишину между звуками")
 
         self._slider_row(pf, 3, "Порог (дБ):", self.gate_threshold, -80, -10,
-                         "-70=выключен\n-50=мягко\n-30=агрессивно")
+                         "Ниже порог — мягче: -70 дБ\n-50 дБ — средне, -30 дБ — агрессивно")
 
-        cb3 = ttk.Checkbutton(pf, text="Деэссер (убирает «с» и «ш»)", variable=self.deesser)
+        cb3 = ttk.Checkbutton(pf, text="Статическое ослабление сибилянтов", variable=self.deesser)
         cb3.grid(row=4, columnspan=4, sticky=tk.W, pady=3)
-        ToolTip(cb3, "Убирает резкие свистящие.\n-4 дБ на 7 кГц")
+        ToolTip(cb3, "Постоянный срез около 7 кГц на 4 дБ; сибилянты динамически не обнаруживаются.")
 
         # Подсказка
         ttk.Label(c, text="💡 Для яркости: шумоподавление ≤0.4, Gate ≥ -65 дБ",
@@ -319,8 +424,8 @@ class AudioEnhancerGUI:
                  "2=мягко, 4=вокал, 8=агрессивно"),
             ]),
             ("✨ Эффекты", [
-                ("Эксайтер", self.exciter_drive, 1.0, 3.0,
-                 "1.0=выкл, 1.5=тепло, 2.5+=драйв"),
+                ("Выходной gain (дБ)", self.output_gain_db, -6.0, 6.0,
+                 "Изменяет уровень сигнала; не добавляет гармоники."),
                 ("Реверб", self.reverb_wet, 0.0, 0.5,
                  "0=сухой, 0.15=комната, 0.3+=зал"),
                 ("Комната", self.reverb_room_size, 0.0, 1.0,
@@ -429,7 +534,7 @@ class AudioEnhancerGUI:
     def _reset_enhance(self):
         for var, val in [(self.eq_bass_gain, 0), (self.eq_mid_gain, 0),
                          (self.eq_high_gain, 0), (self.compressor_threshold, -18),
-                         (self.compressor_ratio, 3), (self.exciter_drive, 1.0),
+                         (self.compressor_ratio, 3), (self.output_gain_db, 0.0),
                          (self.reverb_wet, 0), (self.reverb_room_size, 0.3),
                          (self.limiter_threshold, -0.5)]:
             var.set(val)
@@ -442,91 +547,149 @@ class AudioEnhancerGUI:
             "eq_high_gain": self.eq_high_gain.get(),
             "compressor_threshold": self.compressor_threshold.get(),
             "compressor_ratio": self.compressor_ratio.get(),
-            "exciter_drive": self.exciter_drive.get(),
+            "output_gain_db": self.output_gain_db.get(),
             "reverb_wet": self.reverb_wet.get(),
             "reverb_room_size": self.reverb_room_size.get(),
             "limiter_threshold": self.limiter_threshold.get(),
         }
 
     # ── Realtime EQ controls ──
-    def _rteq_load(self):
+    def _rteq_load(self, on_loaded=None):
+        if self._rteq_loading:
+            if on_loaded:
+                self._rteq_load_callbacks.append(on_loaded)
+            return
         auto = self.output_path.get() or self.input_path.get()
         path = auto if auto and os.path.exists(auto) else None
         if not path:
             path = filedialog.askopenfilename(filetypes=[("Audio", "*.mp3 *.wav *.flac")])
         if not path or not os.path.exists(path):
             return
+
+        self._rteq_loading = True
+        self._rteq_load_callbacks = [on_loaded] if on_loaded else []
+        self.rteq_file_lbl.config(text=f"⏳ {os.path.basename(path)}")
+        self._status("Загрузка аудио для превью…", Theme.ACCENT)
+        threading.Thread(target=self._rteq_load_bg, args=(path,), daemon=True).start()
+
+    def _rteq_load_bg(self, path):
+        error = None
         try:
-            self._status("Загрузка…", Theme.ACCENT)
             self._rteq.load(path)
-            self.rteq_file_lbl.config(text=f"✓ {os.path.basename(path)}")
-            self._ui(self.rteq_t2.config, text=self._fmt(self._rteq.duration))
-            self._status(f"Загружен: {os.path.basename(path)}", Theme.SUCCESS)
-        except Exception as e:
-            self._status(f"Ошибка: {e}", Theme.DANGER)
+        except Exception as exc:
+            error = exc
+        self._ui(self._rteq_load_complete, path, error)
+
+    def _rteq_load_complete(self, path, error):
+        self._rteq_loading = False
+        if error:
+            self.rteq_file_lbl.config(text="Файл не загружен")
+            self._status(f"Ошибка загрузки: {error}", Theme.DANGER)
+            self._rteq_load_callbacks = []
+            return
+
+        self.rteq_file_lbl.config(text=f"✓ {os.path.basename(path)}")
+        self.rteq_t2.config(text=self._fmt(self._rteq.duration))
+        self._status(f"Загружен: {os.path.basename(path)}", Theme.SUCCESS)
+        callbacks, self._rteq_load_callbacks = self._rteq_load_callbacks, []
+        for callback in callbacks:
+            callback()
 
     def _rteq_play(self):
+        if PLAYER != "pygame":
+            messagebox.showwarning(
+                "Live Preview",
+                "Для Live Preview нужны pygame-ce и доступное аудиоустройство.",
+            )
+            return
         if not self._rteq.loaded:
-            self._rteq_load()
-            if not self._rteq.loaded:
-                return
-        self._rteq_stop()
-        threading.Thread(target=self._rteq_render_play, daemon=True).start()
+            self._rteq_load(on_loaded=self._rteq_play)
+            return
+        self._start_rteq_render(0.0)
 
     def _rteq_refresh(self):
         """Перерендер с текущей позицией."""
         if not self._rteq.loaded:
-            self._rteq_load()
-            if not self._rteq.loaded:
-                return
-        saved_pos = self._rteq_position
-        self._rteq_stop()
-        threading.Thread(target=self._rteq_render_play, args=(saved_pos,), daemon=True).start()
+            self._rteq_load(on_loaded=self._rteq_refresh)
+            return
+        self._start_rteq_render(self._rteq_position)
 
-    def _rteq_render_play(self, start_pos=0.0):
+    def _start_rteq_render(self, start_pos):
+        if PLAYER != "pygame":
+            messagebox.showwarning(
+                "Live Preview",
+                "Для Live Preview нужны pygame-ce и доступное аудиоустройство.",
+            )
+            return
+        generation = self._invalidate_playback()
+        request_id = self._rteq_request_id
+        self._ui(self.play_lbl.config, text="")
+        self._ui(self.mix_lbl.config, text="")
+        self._ui(self.rteq_status.config, text="")
+        settings = self._get_eq_settings()
+        threading.Thread(
+            target=self._rteq_render_play,
+            args=(settings, start_pos, request_id, generation),
+            daemon=True,
+        ).start()
+
+    def _rteq_render_play(self, settings, start_pos, request_id, generation):
+        def is_current():
+            return (request_id == self._rteq_request_id
+                    and self._playback_is_current(generation))
+
+        def set_status(text):
+            self._ui(lambda: self.rteq_status.config(text=text)
+                     if is_current() else None)
+
         try:
-            self._ui(self.rteq_status.config, text="⏳ Рендер…")
-            path = self._rteq.render(self._get_eq_settings())
-            if not path:
+            if not is_current():
                 return
+            set_status("⏳ Рендер…")
+            path = self._rteq.render(settings)
+            if not path or not is_current():
+                return
+            if PLAYER != "pygame":
+                raise RuntimeError("Для Live Preview нужен pygame-ce и доступное аудиоустройство")
 
-            self._rteq_playing = True
-            self._rteq_play_id += 1
-            my_id = self._rteq_play_id
-            self._rteq_offset = start_pos
-            self._rteq_start = _time.time()
+            with self._playback_lock:
+                if (request_id != self._rteq_request_id
+                        or generation != self._playback_generation
+                        or self._closing):
+                    return
+                self._rteq_play_id = request_id
+                self._rteq_playing = True
+                self._rteq_offset = start_pos
+                self._rteq_start = _time.time()
+            if not self._start_pygame_playback(path, generation, start_pos):
+                return
+            set_status("▶ Играет")
+            if is_current():
+                self._status("Превью воспроизводится", Theme.SUCCESS)
 
-            self._ui(self.rteq_status.config, text="▶ Играет")
-            self._status("Превью воспроизводится", Theme.SUCCESS)
-
-            if PLAYER == "pygame":
-                pygame.mixer.music.load(path)
-                pygame.mixer.music.play()
-                if start_pos > 0.5:
-                    try:
-                        pygame.mixer.music.set_pos(start_pos)
-                    except Exception:
-                        pass
-                while (pygame.mixer.music.get_busy()
-                       and self._rteq_playing
-                       and self._rteq_play_id == my_id):
-                    _time.sleep(0.05)
-                if self._rteq_play_id == my_id:
-                    pygame.mixer.music.stop()
+            while (is_current()
+                   and self._rteq_playing
+                   and self._rteq_play_id == request_id
+                   and self._pygame_playback_busy(generation)):
+                _time.sleep(0.05)
+            self._stop_pygame_playback_if_current(generation)
         except Exception as e:
-            self._status(f"Ошибка: {e}", Theme.DANGER)
+            if is_current():
+                self._status(f"Ошибка: {e}", Theme.DANGER)
         finally:
-            if self._rteq_play_id == my_id:
-                self._rteq_playing = False
-                self._ui(self.rteq_status.config, text="")
+            with self._playback_lock:
+                should_clear = (
+                    request_id == self._rteq_request_id
+                    and generation == self._playback_generation
+                    and not self._closing
+                )
+                if should_clear:
+                    self._rteq_playing = False
+            if should_clear:
+                set_status("")
 
     def _rteq_stop(self):
-        self._rteq_playing = False
-        if PLAYER == "pygame":
-            try:
-                pygame.mixer.music.stop()
-            except Exception:
-                pass
+        self._invalidate_playback()
         self._ui(self.rteq_status.config, text="")
 
     def _tick_rteq(self):
@@ -548,7 +711,8 @@ class AudioEnhancerGUI:
                 target = self._rteq.duration * float(val) / 100
                 self._rteq_offset = target
                 self._rteq_start = _time.time()
-                pygame.mixer.music.set_pos(target)
+                with self._playback_lock:
+                    pygame.mixer.music.set_pos(target)
                 self.rteq_t1.config(text=self._fmt(target))
             except Exception:
                 pass
@@ -641,8 +805,8 @@ class AudioEnhancerGUI:
             ("brightness", "ВЧ яркость", "Энергия выше 5 кГц"),
             ("body", "СЧ тело", "Энергия 250-5000 Гц"),
             ("bass", "НЧ бас", "Энергия 40-250 Гц"),
-            ("loudness", "Громкость", "Изменение RMS"),
-            ("dynamics", "Динамика", "Изменение динамического диапазона"),
+            ("loudness", "Уровень RMS", "Разница RMS по каналам в dB; это не LUFS"),
+            ("dynamics", "LRA", "Разница EBU Loudness Range; н/д для коротких файлов"),
         ]):
             cell = ttk.Frame(score_f)
             cell.grid(row=i // 3, column=i % 3, padx=12, pady=4, sticky=tk.W)
@@ -686,14 +850,10 @@ class AudioEnhancerGUI:
     def _tab_ai(self):
         c = ttk.Frame(self.ai_frame, padding=16)
         c.pack(fill=tk.BOTH, expand=True)
-        try:
-            import torch
-            has_cuda = torch.cuda.is_available()
-            dev_text = f"🖥 GPU: {'✓ ' + torch.cuda.get_device_name(0) if has_cuda else '✕ CPU (медленнее в 5-10x)'}"
-            dev_color = Theme.SUCCESS if has_cuda else Theme.WARN
-        except Exception:
-            dev_text = "⚠ torch не найден"
-            dev_color = Theme.DANGER
+        # Не импортируем torch при построении GUI: он тяжёлый, а устройство
+        # определяется в фоновом потоке непосредственно перед разделением.
+        dev_text = "Устройство будет определено при запуске разделения"
+        dev_color = Theme.FG_DIM
 
         ttk.Label(c, text="Разделение на стемы (Demucs)",
                   style="Header.TLabel").pack(anchor=tk.W)
@@ -825,7 +985,9 @@ class AudioEnhancerGUI:
             ('vocals', '🎤 Вокал', 'Вокальная дорожка'),
             ('drums', '🥁 Ударные', 'Барабаны и перкуссия'),
             ('bass', '🎸 Бас', 'Бас. Если тихо — увеличьте до 1.5-2.0'),
-            ('other', '🎹 Остальное', 'Гитары, синтезаторы, пэды'),
+            ('other', '🎹 Остальное', 'Остальные инструменты'),
+            ('guitar', '🎸 Гитара', 'Отдельный стем htdemucs_6s'),
+            ('piano', '🎹 Пиано', 'Отдельный стем htdemucs_6s'),
         ]
 
         for i, (key, label, tip) in enumerate(stem_info):
@@ -859,12 +1021,12 @@ class AudioEnhancerGUI:
         pf.pack(fill=tk.X, pady=6)
 
         presets = [
-            ("Оригинальный", {'vocals': 1, 'drums': 1, 'bass': 1, 'other': 1}),
-            ("Усиленный бас", {'vocals': 1, 'drums': 1, 'bass': 1.8, 'other': 1}),
-            ("Караоке", {'vocals': 0, 'drums': 1, 'bass': 1, 'other': 1}),
-            ("Акцент вокал", {'vocals': 1.3, 'drums': 0.8, 'bass': 0.9, 'other': 0.7}),
-            ("Мощный микс", {'vocals': 1.1, 'drums': 1.2, 'bass': 1.5, 'other': 0.9}),
-            ("Только вокал", {'vocals': 1, 'drums': 0, 'bass': 0, 'other': 0}),
+            ("Оригинальный", {'vocals': 1, 'drums': 1, 'bass': 1, 'other': 1, 'guitar': 1, 'piano': 1}),
+            ("Усиленный бас", {'vocals': 1, 'drums': 1, 'bass': 1.8, 'other': 1, 'guitar': 1, 'piano': 1}),
+            ("Караоке", {'vocals': 0, 'drums': 1, 'bass': 1, 'other': 1, 'guitar': 1, 'piano': 1}),
+            ("Акцент вокал", {'vocals': 1.3, 'drums': 0.8, 'bass': 0.9, 'other': 0.7, 'guitar': 0.7, 'piano': 0.7}),
+            ("Мощный микс", {'vocals': 1.1, 'drums': 1.2, 'bass': 1.5, 'other': 0.9, 'guitar': 0.9, 'piano': 0.9}),
+            ("Только вокал", {'vocals': 1, 'drums': 0, 'bass': 0, 'other': 0, 'guitar': 0, 'piano': 0}),
         ]
         for i, (name, vols) in enumerate(presets):
             ttk.Button(pf, text=name, width=16,
@@ -946,16 +1108,21 @@ class AudioEnhancerGUI:
         self.analysis_text.bind("<Key>", self._log_key_filter)
 
     # ═══════════════════════════════════════════
-    #  TAB 7 — АНТИДЕТЕКТ
+    #  TAB 7 — ДОПОЛНИТЕЛЬНАЯ ПОСТОБРАБОТКА
     # ═══════════════════════════════════════════
     def _tab_antidetect(self):
         c = ttk.Frame(self.ad_frame, padding=16)
         c.pack(fill=tk.BOTH, expand=True)
 
-        ttk.Label(c, text="Маскировка AI-происхождения",
+        ttk.Label(c, text="Дополнительная постобработка",
                   style="Header.TLabel").pack(anchor=tk.W)
-        ttk.Label(c, text="Имитирует характеристики реальной записи для обхода AI-детекторов",
-                  style="Sub.TLabel").pack(anchor=tk.W, pady=(0, 10))
+        ttk.Label(
+            c,
+            text="Мягкие эффекты и микроизменения сигнала. Они не гарантируют "
+                 "какой-либо результат при проверке происхождения аудио.",
+            style="Sub.TLabel",
+            wraplength=850,
+        ).pack(anchor=tk.W, pady=(0, 10))
 
         # Файлы
         ff = ttk.LabelFrame(c, text="  📁  Файлы  ", padding=10)
@@ -991,34 +1158,36 @@ class AudioEnhancerGUI:
         left = ttk.Frame(main)
         left.grid(row=0, column=0, sticky="nsew", padx=(0, 6))
 
-        g1 = ttk.LabelFrame(left, text="  🧹 Метаданные  ", padding=8)
+        g1 = ttk.LabelFrame(left, text="  🧹 Экспорт  ", padding=8)
         g1.pack(fill=tk.X, pady=4)
-        cb1 = ttk.Checkbutton(g1, text="Удалить ВСЕ метаданные", variable=self.ad_strip_meta)
-        cb1.pack(anchor=tk.W)
-        ToolTip(cb1, "Suno записывает свои метки в файл!\nЭтот пункт их полностью удаляет.")
+        ttk.Label(
+            g1,
+            text="Результат сохраняется как новый WAV; исходные теги не переносятся.",
+            wraplength=360,
+        ).pack(anchor=tk.W)
 
-        g2 = ttk.LabelFrame(left, text="  🔄 Спектральная маскировка  ", padding=8)
+        g2 = ttk.LabelFrame(left, text="  🔄 Изменение сигнала  ", padding=8)
         g2.pack(fill=tk.X, pady=4)
 
-        cb2 = ttk.Checkbutton(g2, text="Ресемплинг (ломает отпечаток)", variable=self.ad_resample)
+        cb2 = ttk.Checkbutton(g2, text="Высококачественный ресемплинг", variable=self.ad_resample)
         cb2.pack(anchor=tk.W)
-        ToolTip(cb2, "44100→48000→44100\nРазмывает спектральный паттерн генератора")
+        ToolTip(cb2, "Ресемплирует аудио через промежуточную частоту и обратно; может изменить сигнал.")
 
-        cb3 = ttk.Checkbutton(g2, text="Микро-питч (± центов, незаметно)", variable=self.ad_micro_pitch)
+        cb3 = ttk.Checkbutton(g2, text="Небольшой сдвиг высоты тона", variable=self.ad_micro_pitch)
         cb3.pack(anchor=tk.W, pady=(4, 0))
-        ToolTip(cb3, "Сдвигает высоту на ±5 центов.\nНе слышно, но меняет спектр каждой ноты")
+        ToolTip(cb3, "Случайно сдвигает высоту в пределах заданного числа центов; эффект может быть слышен.")
 
         pf2 = ttk.Frame(g2)
         pf2.pack(fill=tk.X, pady=2)
         ttk.Label(pf2, text="  Центы:").pack(side=tk.LEFT)
-        ttk.Scale(pf2, variable=self.ad_pitch_cents, from_=1, to=15,
+        ttk.Scale(pf2, variable=self.ad_pitch_cents, from_=1, to=8,
                   orient=tk.HORIZONTAL, length=100).pack(side=tk.LEFT, padx=4)
         ttk.Label(pf2, textvariable=self.ad_pitch_cents, width=4,
                   style="Val.TLabel").pack(side=tk.LEFT)
 
-        cb4 = ttk.Checkbutton(g2, text="Микро-темп (0.2%)", variable=self.ad_micro_tempo)
+        cb4 = ttk.Checkbutton(g2, text="Небольшое изменение темпа", variable=self.ad_micro_tempo)
         cb4.pack(anchor=tk.W, pady=(4, 0))
-        ToolTip(cb4, "Меняет темп на 0.2%.\nНе слышно, меняет временную структуру.")
+        ToolTip(cb4, "Изменяет скорость воспроизведения в пределах ±0.3%; длительность результата меняется.")
 
         # Правая колонка
         right = ttk.Frame(main)
@@ -1027,26 +1196,26 @@ class AudioEnhancerGUI:
         g3 = ttk.LabelFrame(right, text="  🎛 Аналоговая эмуляция  ", padding=8)
         g3.pack(fill=tk.X, pady=4)
 
-        cb5 = ttk.Checkbutton(g3, text="Аналоговый характер (тёплое насыщение)", variable=self.ad_analog)
+        cb5 = ttk.Checkbutton(g3, text="Нелинейное насыщение и слабый шум", variable=self.ad_analog)
         cb5.pack(anchor=tk.W)
-        ToolTip(cb5, "Имитация лампового преампа.\nAI слишком «чистый» — это его выдаёт!")
+        ToolTip(cb5, "Добавляет мягкое нелинейное насыщение и фильтрованный шум; это не точная модель аналогового устройства.")
 
         wf = ttk.Frame(g3)
         wf.pack(fill=tk.X, pady=2)
-        ttk.Label(wf, text="  Теплота:").pack(side=tk.LEFT)
-        ttk.Scale(wf, variable=self.ad_warmth, from_=0.1, to=0.8,
+        ttk.Label(wf, text="  Насыщение:").pack(side=tk.LEFT)
+        ttk.Scale(wf, variable=self.ad_warmth, from_=0.1, to=0.4,
                   orient=tk.HORIZONTAL, length=100).pack(side=tk.LEFT, padx=4)
         ttk.Label(wf, textvariable=self.ad_warmth, width=4,
                   style="Val.TLabel").pack(side=tk.LEFT)
 
-        cb6 = ttk.Checkbutton(g3, text="Room tone (шум помещения)", variable=self.ad_room)
+        cb6 = ttk.Checkbutton(g3, text="Добавить тихий полосовой шум", variable=self.ad_room)
         cb6.pack(anchor=tk.W, pady=(4, 0))
-        ToolTip(cb6, "Реальные записи ВСЕГДА имеют room tone.\nAI — мертвенно тихий в паузах.")
+        ToolTip(cb6, "Добавляет независимый от сигнала шум в полосе 150–3000 Hz; используйте только при необходимости.")
 
         rf = ttk.Frame(g3)
         rf.pack(fill=tk.X, pady=2)
         ttk.Label(rf, text="  Уровень (дБ):").pack(side=tk.LEFT)
-        ttk.Scale(rf, variable=self.ad_room_level, from_=-70, to=-40,
+        ttk.Scale(rf, variable=self.ad_room_level, from_=-70, to=-50,
                   orient=tk.HORIZONTAL, length=100).pack(side=tk.LEFT, padx=4)
         ttk.Label(rf, textvariable=self.ad_room_level, width=5,
                   style="Val.TLabel").pack(side=tk.LEFT)
@@ -1054,33 +1223,33 @@ class AudioEnhancerGUI:
         g4 = ttk.LabelFrame(right, text="  🔊 Финализация  ", padding=8)
         g4.pack(fill=tk.X, pady=4)
 
-        cb7 = ttk.Checkbutton(g4, text="Стерео гуманизация", variable=self.ad_stereo)
+        cb7 = ttk.Checkbutton(g4, text="Небольшая вариация стерео", variable=self.ad_stereo)
         cb7.pack(anchor=tk.W)
-        ToolTip(cb7, "AI делает идеальное стерео.\nДобавляет микро-различие L/R.")
+        ToolTip(cb7, "Для двухканального входа добавляет малую задержку и различие уровней L/R.")
 
-        cb8 = ttk.Checkbutton(g4, text="Виниловая текстура (тонкая)", variable=self.ad_vinyl)
+        cb8 = ttk.Checkbutton(g4, text="Виниловая окраска (тонкая)", variable=self.ad_vinyl)
         cb8.pack(anchor=tk.W, pady=(4, 0))
-        ToolTip(cb8, "Wow/flutter + редкие щелчки.\nОпционально, для максимальной маскировки.")
+        ToolTip(cb8, "Добавляет очень слабую амплитудную модуляцию и редкие тихие щелчки.")
 
-        cb9 = ttk.Checkbutton(g4, text="TPDF дитеринг", variable=self.ad_dither)
+        cb9 = ttk.Checkbutton(g4, text="TPDF-дитеринг для 24-bit WAV", variable=self.ad_dither)
         cb9.pack(anchor=tk.W, pady=(4, 0))
-        ToolTip(cb9, "Профессиональный дитеринг.\nЗаменяет цифровую «тишину».")
+        ToolTip(cb9, "Добавляет низкоуровневый TPDF-шум перед 24-битным экспортом.")
 
         # Пресеты
         prf = ttk.LabelFrame(c, text="  🎯  Пресеты  ", padding=8)
         prf.pack(fill=tk.X, pady=6)
 
         ad_presets = [
-            ("Минимальный", "Метаданные + дитер",
-             {'strip_metadata': True, 'resample': False, 'micro_pitch': False,
+            ("Минимальный", "Ресемплинг, питч и эффекты выключены",
+             {'resample': False, 'micro_pitch': False,
               'micro_tempo': False, 'analog': False, 'room_tone': False,
               'stereo_humanize': False, 'vinyl': False, 'dither': True}),
-            ("Стандартный (рекоменд.)", "Щадящая маскировка",
-             {'strip_metadata': True, 'resample': True, 'micro_pitch': True,
+            ("Стандартный (рекоменд.)", "Щадящая постобработка",
+             {'resample': True, 'micro_pitch': True,
               'micro_tempo': False, 'analog': True, 'room_tone': True,
               'stereo_humanize': True, 'vinyl': False, 'dither': True}),
             ("Максимальный", "Все техники (мягко)",
-             {'strip_metadata': True, 'resample': True, 'micro_pitch': True,
+             {'resample': True, 'micro_pitch': True,
               'micro_tempo': True, 'analog': True, 'room_tone': True,
               'stereo_humanize': True, 'vinyl': True, 'dither': True}),
         ]
@@ -1094,7 +1263,7 @@ class AudioEnhancerGUI:
         # Кнопки
         bf = ttk.Frame(c)
         bf.pack(fill=tk.X, pady=8)
-        self.ad_btn = ttk.Button(bf, text="🔒  Обработать",
+        self.ad_btn = ttk.Button(bf, text="▶  Обработать",
                                  command=self._do_antidetect, width=25)
         self.ad_btn.pack(side=tk.LEFT, padx=4)
         ToolTip(self.ad_btn, "Применить все выбранные техники")
@@ -1109,12 +1278,11 @@ class AudioEnhancerGUI:
         self.ad_log.pack(fill=tk.BOTH, expand=True, pady=6)
         self.ad_log.bind("<Key>", self._log_key_filter)
 
-        ttk.Label(c, text="💡 Порядок: Восстановление → Улучшение → Анти-детект (последним!)",
+        ttk.Label(c, text="💡 Порядок: восстановление → улучшение → дополнительная постобработка",
                   style="Hint.TLabel").pack(anchor=tk.W)
 
     def _apply_ad_preset(self, preset):
         mapping = {
-            'strip_metadata': self.ad_strip_meta,
             'resample': self.ad_resample,
             'micro_pitch': self.ad_micro_pitch,
             'micro_tempo': self.ad_micro_tempo,
@@ -1131,43 +1299,63 @@ class AudioEnhancerGUI:
     #  ПЛЕЕР A/B
     # ═══════════════════════════════════════════
     def _play(self, path, pos=0.0, label=""):
-        self._stop_internal()
-        self._play_id += 1
+        generation = self._invalidate_playback()
         my_id = self._play_id
+        self._ui(self.rteq_status.config, text="")
+        self._ui(self.mix_lbl.config, text="")
         self._ui(self.play_lbl.config, text=label)
-        threading.Thread(target=self._play_thread, args=(path, pos, my_id), daemon=True).start()
+        threading.Thread(
+            target=self._play_thread,
+            args=(path, pos, my_id, generation),
+            daemon=True,
+        ).start()
 
-    def _play_thread(self, path, pos, my_id):
-        self._playing = True
-        self._play_offset = pos
-        self._play_start_time = _time.time()
+    def _play_thread(self, path, pos, my_id, generation):
+        with self._playback_lock:
+            if (my_id != self._play_id or generation != self._playback_generation
+                    or self._closing):
+                return
+            self._playing = True
+            self._play_offset = pos
+            self._play_start_time = _time.time()
         try:
             if PLAYER == "pygame":
-                pygame.mixer.music.load(path)
-                self._duration = self._get_dur(path)
-                self._ui(self.t_right.config, text=self._fmt(self._duration))
-                pygame.mixer.music.play()
-                if pos > 0.5:
-                    try:
-                        pygame.mixer.music.set_pos(pos)
-                    except Exception:
-                        pass
-                while (pygame.mixer.music.get_busy()
+                if not self._start_pygame_playback(path, generation, pos):
+                    return
+                duration = self._get_dur(path)
+                with self._playback_lock:
+                    if (my_id != self._play_id
+                            or generation != self._playback_generation
+                            or self._closing):
+                        return
+                    self._duration = duration
+                self._ui(lambda: self.t_right.config(text=self._fmt(duration))
+                         if my_id == self._play_id
+                         and self._playback_is_current(generation) else None)
+                while (my_id == self._play_id
                        and self._playing
-                       and self._play_id == my_id):
+                       and self._playback_is_current(generation)
+                       and self._pygame_playback_busy(generation)):
                     _time.sleep(0.05)
-                if self._play_id == my_id:
-                    pygame.mixer.music.stop()
+                self._stop_pygame_playback_if_current(generation)
             else:
                 if os.name == 'nt':
                     os.startfile(path)
                 else:
                     subprocess.Popen(["xdg-open", path])
         except Exception as e:
-            self._status(f"Ошибка плеера: {e}", Theme.DANGER)
+            if my_id == self._play_id and self._playback_is_current(generation):
+                self._status(f"Ошибка плеера: {e}", Theme.DANGER)
         finally:
-            if self._play_id == my_id:
-                self._playing = False
+            with self._playback_lock:
+                should_clear = (
+                    my_id == self._play_id
+                    and generation == self._playback_generation
+                    and not self._closing
+                )
+                if should_clear:
+                    self._playing = False
+            if should_clear:
                 self._ui(self.play_lbl.config, text="")
 
     def _get_dur(self, path):
@@ -1197,7 +1385,8 @@ class AudioEnhancerGUI:
                 self._last_position = target
                 self._play_offset = target
                 self._play_start_time = _time.time()
-                pygame.mixer.music.set_pos(target)
+                with self._playback_lock:
+                    pygame.mixer.music.set_pos(target)
                 self.t_left.config(text=self._fmt(target))
             except Exception:
                 pass
@@ -1205,12 +1394,7 @@ class AudioEnhancerGUI:
                 self._seek_updating = False
 
     def _stop_internal(self):
-        self._playing = False
-        if PLAYER == "pygame":
-            try:
-                pygame.mixer.music.stop()
-            except Exception:
-                pass
+        self._invalidate_playback()
 
     def _stop(self):
         self._stop_internal()
@@ -1234,7 +1418,6 @@ class AudioEnhancerGUI:
     def _toggle_ab(self):
         saved = self._last_position
         self._stop_internal()
-        _time.sleep(0.05)
 
         if self._ab_mode == "original":
             self._ab_mode = "processed"
@@ -1266,38 +1449,63 @@ class AudioEnhancerGUI:
 
     def _analysis_bg(self, orig_path, proc_path):
         try:
-            yo, sr = load_audio(orig_path, sr=None, mono=True, duration=60)
-            yp, _ = load_audio(proc_path, sr=sr, mono=True, duration=60)
-            ml = min(len(yo), len(yp))
-            yo, yp = yo[:ml], yp[:ml]
-            t = np.linspace(0, ml / sr, ml)
+            yo, sr = load_audio(orig_path, sr=None, mono=False, duration=60)
+            yp, _ = load_audio(proc_path, sr=sr, mono=False, duration=60)
+            if yo.ndim == 1:
+                yo = yo[np.newaxis, :]
+            if yp.ndim == 1:
+                yp = yp[np.newaxis, :]
+            sample_count = min(yo.shape[1], yp.shape[1])
+            yo, yp = yo[:, :sample_count], yp[:, :sample_count]
+            if sample_count < 2:
+                raise ValueError("Фрагмент слишком короткий для анализа")
+            t = np.arange(sample_count, dtype=np.float64) / sr
 
-            n_fft = 4096
-            freqs = np.fft.rfftfreq(n_fft, d=1.0 / sr)
-            eps = 1e-10
-            from scipy.ndimage import uniform_filter1d
+            def average_spectrum(channels):
+                spectra = [average_power_spectrum(channel, sr) for channel in channels]
+                frequencies = spectra[0][0]
+                if any(not np.array_equal(frequencies, item[0]) for item in spectra[1:]):
+                    raise ValueError("Не удалось согласовать частотные сетки каналов")
+                return frequencies, np.mean([item[1] for item in spectra], axis=0)
 
-            def make_db(y):
-                return 20 * np.log10(uniform_filter1d(np.abs(np.fft.rfft(y, n=n_fft)), 25) + eps)
-
-            dbo = make_db(yo)
-            dbp = make_db(yp)
+            freqs, power_orig = average_spectrum(yo)
+            freqs_proc, power_proc = average_spectrum(yp)
+            if not np.array_equal(freqs, freqs_proc):
+                raise ValueError("Не удалось согласовать частотные сетки файлов")
+            eps = 1e-12
+            dbo = 10 * np.log10(power_orig + eps)
+            dbp = 10 * np.log10(power_proc + eps)
 
             def band(lo, hi):
                 m = (freqs >= lo) & (freqs <= hi)
-                return (np.mean(dbo[m]), np.mean(dbp[m])) if m.any() else (0, 0)
+                if not m.any():
+                    return (float("nan"), float("nan"))
+                return (
+                    10 * np.log10(np.mean(power_orig[m]) + eps),
+                    10 * np.log10(np.mean(power_proc[m]) + eps),
+                )
 
-            self.root.after(0, self._show_comparison,
-                            t, yo, yp, freqs, dbo, dbp,
-                            band(40, 250), band(250, 5000), band(5000, 20000),
-                            np.sqrt(np.mean(yo ** 2)), np.sqrt(np.mean(yp ** 2)),
-                            np.std(yo), np.std(yp))
+            # Use the loudest individual channel for the waveform display,
+            # while spectrum and RMS aggregate energy across all channels.
+            orig_channel = int(np.argmax(np.mean(yo ** 2, axis=1)))
+            proc_channel = int(np.argmax(np.mean(yp ** 2, axis=1)))
+            lra_orig = measure_loudness(yo.T, sr)[1]
+            lra_proc = measure_loudness(yp.T, sr)[1]
+            self._ui(
+                self._show_comparison,
+                t, yo[orig_channel], yp[proc_channel], freqs, dbo, dbp,
+                band(40, 250), band(250, 5000), band(5000, 20000),
+                np.sqrt(np.mean(yo ** 2)), np.sqrt(np.mean(yp ** 2)),
+                lra_orig, lra_proc, orig_channel + 1, proc_channel + 1,
+            )
         except Exception as e:
             self._status(f"Ошибка: {e}", Theme.DANGER)
 
     def _score(self, key, diff, pos_good=True):
         lbl = self.score_labels[key]
-        if abs(diff) < 0.5:
+        if not np.isfinite(diff):
+            lbl.config(text="н/д", style="TLabel")
+        elif abs(diff) < 0.5:
             lbl.config(text="○ без изменений", style="TLabel")
         elif (diff > 0) == pos_good:
             lbl.config(text=f"▲ лучше ({diff:+.1f} дБ)", style="Good.TLabel")
@@ -1305,24 +1513,33 @@ class AudioEnhancerGUI:
             lbl.config(text=f"▼ хуже ({diff:+.1f} дБ)", style="Bad.TLabel")
 
     def _show_comparison(self, t, yo, yp, freqs, dbo, dbp,
-                         bb, bm, bh, ro, rp, do_, dp):
+                         bb, bm, bh, ro, rp, lra_orig, lra_proc,
+                         orig_channel=1, proc_channel=1):
         eps = 1e-10
         self._score("brightness", bh[1] - bh[0])
         self._score("body", bm[1] - bm[0])
         self._score("bass", bb[1] - bb[0])
         self._score("loudness", 20 * np.log10((rp + eps) / (ro + eps)))
-        self._score("dynamics", 20 * np.log10((dp + eps) / (do_ + eps)))
+        lra_diff = lra_proc - lra_orig
+        dynamics_text = (
+            f"ΔLRA {lra_diff:+.1f} LU"
+            if np.isfinite(lra_diff) else "LRA: н/д"
+        )
+        self.score_labels["dynamics"].config(text=dynamics_text, style="TLabel")
 
         self.ax_w.cla()
         self.ax_s.cla()
 
         step = max(1, len(t) // 5000)
-        self.ax_w.plot(t[::step], yo[::step], color='#4cc9f0', alpha=.7, lw=.6, label="Ориг")
-        self.ax_w.plot(t[::step], yp[::step], color='#f72585', alpha=.7, lw=.6, label="Обр")
+        self.ax_w.plot(t[::step], yo[::step], color='#4cc9f0', alpha=.7, lw=.6,
+                       label=f"Ориг CH{orig_channel}")
+        self.ax_w.plot(t[::step], yp[::step], color='#f72585', alpha=.7, lw=.6,
+                       label=f"Обр CH{proc_channel}")
         self.ax_w.legend(fontsize=7, facecolor=Theme.CARD, edgecolor=Theme.BORDER, labelcolor=Theme.FG)
         self.ax_w.set_title("Волна", fontsize=10, color=Theme.FG)
 
-        mask = freqs <= 20000
+        max_freq = min(20000.0, float(freqs[-1]))
+        mask = (freqs >= 20.0) & (freqs <= max_freq)
         self.ax_s.plot(freqs[mask], dbo[mask], color='#4cc9f0', lw=1, label="Ориг")
         self.ax_s.plot(freqs[mask], dbp[mask], color='#f72585', lw=1, label="Обр")
         self.ax_s.fill_between(freqs[mask], dbo[mask], dbp[mask],
@@ -1332,7 +1549,7 @@ class AudioEnhancerGUI:
         self.ax_s.legend(fontsize=7, facecolor=Theme.CARD, edgecolor=Theme.BORDER, labelcolor=Theme.FG)
         self.ax_s.set_title("Спектр", fontsize=10, color=Theme.FG)
         self.ax_s.set_xscale("log")
-        self.ax_s.set_xlim(20, 20000)
+        self.ax_s.set_xlim(20, max(20.1, max_freq))
 
         for ax in (self.ax_w, self.ax_s):
             ax.set_facecolor(Theme.BG2)
@@ -1349,17 +1566,14 @@ class AudioEnhancerGUI:
     #  ОБРАБОТКА — потоки
     # ═══════════════════════════════════════════
     def _do_restore(self):
-        if not self.input_path.get():
-            messagebox.showwarning("!", "Выберите файл")
+        inp = self.input_path.get()
+        if not inp or not os.path.exists(inp):
+            messagebox.showwarning("!", "Выберите существующий файл")
             return
-        if not self._begin_task("restore"):
-            return
-        if not self.output_path.get():
-            self.output_path.set(os.path.splitext(self.input_path.get())[0] + "_restored.wav")
-        threading.Thread(target=self._t_restore, daemon=True).start()
-
-    def _t_restore(self):
-        inp, out = self.input_path.get(), self.output_path.get()
+        out = self.output_path.get()
+        if not out:
+            out = os.path.splitext(inp)[0] + "_restored.wav"
+            self.output_path.set(out)
         settings = {
             "noise_reduction": self.noise_reduction.get(),
             "noise_prop": self.noise_prop.get(),
@@ -1370,9 +1584,16 @@ class AudioEnhancerGUI:
             "deesser": self.deesser.get(),
             "eq_bass_gain": 0, "eq_mid_gain": 0, "eq_high_gain": 0,
             "compressor_threshold": 0, "compressor_ratio": 3,
-            "exciter_drive": 1.0, "reverb_wet": 0.0,
+            "output_gain_db": 0.0, "reverb_wet": 0.0,
             "limiter_threshold": -0.5,
         }
+        if not self._begin_task("restore"):
+            return
+        threading.Thread(
+            target=self._t_restore, args=(inp, out, settings), daemon=True
+        ).start()
+
+    def _t_restore(self, inp, out, settings):
         try:
             self._ui(self.restore_btn.config, state=tk.DISABLED)
             self._ui(self._show_pb, self.restore_pb)
@@ -1390,23 +1611,27 @@ class AudioEnhancerGUI:
             self._ui(self.restore_btn.config, state=tk.NORMAL)
 
     def _do_enhance(self):
-        if not self.input_path.get():
-            messagebox.showwarning("!", "Выберите файл на вкладке Восстановление")
+        inp = self.input_path.get()
+        if not inp or not os.path.exists(inp):
+            messagebox.showwarning("!", "Выберите существующий файл на вкладке Восстановление")
             return
-        if not self._begin_task("enhance"):
-            return
-        if not self.output_path.get():
-            self.output_path.set(os.path.splitext(self.input_path.get())[0] + "_enhanced.wav")
-        threading.Thread(target=self._t_enhance, daemon=True).start()
-
-    def _t_enhance(self):
-        inp, out = self.input_path.get(), self.output_path.get()
+        out = self.output_path.get()
+        if not out:
+            out = os.path.splitext(inp)[0] + "_enhanced.wav"
+            self.output_path.set(out)
         settings = {
             "noise_reduction": False, "gate_enabled": False,
             "gate_threshold": -80, "gate_ratio": 2,
             "gate_attack": 5.0, "gate_release": 200.0, "deesser": False,
             **self._get_eq_settings(),
         }
+        if not self._begin_task("enhance"):
+            return
+        threading.Thread(
+            target=self._t_enhance, args=(inp, out, settings), daemon=True
+        ).start()
+
+    def _t_enhance(self, inp, out, settings):
         try:
             self._ui(self.enhance_btn.config, state=tk.DISABLED)
             self._ui(self._show_pb, self.enhance_pb)
@@ -1424,17 +1649,19 @@ class AudioEnhancerGUI:
             self._ui(self.enhance_btn.config, state=tk.NORMAL)
 
     def _do_ai(self):
-        if not self.ai_input_path.get():
-            messagebox.showwarning("!", "Выберите файл")
-            return
-        if not self._begin_task("ai"):
-            return
-        threading.Thread(target=self._t_ai, daemon=True).start()
-
-    def _t_ai(self):
         ai_in = self.ai_input_path.get()
+        if not ai_in or not os.path.exists(ai_in):
+            messagebox.showwarning("!", "Выберите существующий файл")
+            return
         ai_out = self.ai_output_folder.get()
         model = self.ai_model_var.get()
+        if not self._begin_task("ai"):
+            return
+        threading.Thread(
+            target=self._t_ai, args=(ai_in, ai_out, model), daemon=True
+        ).start()
+
+    def _t_ai(self, ai_in, ai_out, model):
         try:
             self._ui(self.ai_btn.config, state=tk.DISABLED)
             self._ui(self._show_pb, self.ai_pb)
@@ -1468,7 +1695,7 @@ class AudioEnhancerGUI:
         name = os.path.splitext(os.path.basename(ai_in))[0]
         base = os.path.join(self.ai_output_folder.get(), self.ai_model_var.get(), name)
         found = 0
-        for stem in ['vocals', 'drums', 'bass', 'other']:
+        for stem in ['vocals', 'drums', 'bass', 'other', 'guitar', 'piano']:
             path = os.path.join(base, f"{stem}.wav")
             if os.path.exists(path):
                 self.stem_paths[stem].set(path)
@@ -1493,88 +1720,100 @@ class AudioEnhancerGUI:
         current = self.stem_volumes[mute_key].get()
         self.stem_volumes[mute_key].set(0.0 if current > 0 else 1.0)
 
-    def _mix_stems(self):
-        result = None
-        sr = None
-        for key in ['vocals', 'drums', 'bass', 'other']:
-            path = self.stem_paths[key].get()
-            vol = self.stem_volumes[key].get()
-            if not path or not os.path.exists(path) or vol == 0:
-                continue
-            audio, file_sr = load_audio(path, sr=sr, mono=False)
-            if sr is None:
-                sr = file_sr
-            if audio.ndim == 1:
-                audio = np.stack([audio, audio])
-            audio = audio * vol
-            if result is None:
-                result = audio
-            else:
-                min_len = min(result.shape[1], audio.shape[1])
-                result = result[:, :min_len] + audio[:, :min_len]
-        if result is None:
-            raise Exception("Нет загруженных стемов!")
-        mx = np.max(np.abs(result))
-        if mx > 1.0:
-            result = result / mx * 0.95
-        return result.T.astype(np.float32), sr
+    def _collect_mix_settings(self):
+        paths = {key: var.get() for key, var in self.stem_paths.items()}
+        volumes = {key: var.get() for key, var in self.stem_volumes.items()}
+        return paths, volumes
+
+    def _mix_stems(self, stem_paths, stem_volumes):
+        return mix_stems(stem_paths, stem_volumes)
 
     def _preview_mix(self):
-        threading.Thread(target=self._preview_mix_thread, daemon=True).start()
+        if PLAYER != "pygame":
+            messagebox.showwarning("!", "Для прослушивания микса установите pygame-ce")
+            return
+        stem_paths, stem_volumes = self._collect_mix_settings()
+        generation = self._invalidate_playback()
+        request_id = self._mix_request_id
+        self._ui(self.play_lbl.config, text="")
+        self._ui(self.rteq_status.config, text="")
+        threading.Thread(
+            target=self._preview_mix_thread,
+            args=(stem_paths, stem_volumes, request_id, generation),
+            daemon=True,
+        ).start()
 
-    def _preview_mix_thread(self):
+    def _preview_mix_thread(self, stem_paths, stem_volumes, request_id, generation):
+        tmp = None
+
+        def is_current():
+            return (request_id == self._mix_request_id
+                    and self._playback_is_current(generation))
+
+        def set_status(text):
+            self._ui(lambda: self.mix_lbl.config(text=text) if is_current() else None)
+
         try:
-            self._ui(self.mix_lbl.config, text="⏳ Сведение…")
-            audio, sr = self._mix_stems()
+            if not is_current():
+                return
+            set_status("⏳ Сведение…")
+            audio, sr = self._mix_stems(stem_paths, stem_volumes)
+            if not is_current():
+                return
             fd, tmp = tempfile.mkstemp(suffix=".wav", prefix="mix_")
             os.close(fd)
             write_audio(tmp, audio, sr, subtype="PCM_16")
-            self._ui(self.mix_lbl.config, text="▶ Играет")
-            if PLAYER == "pygame":
-                pygame.mixer.music.load(tmp)
-                pygame.mixer.music.play()
-                while pygame.mixer.music.get_busy():
-                    _time.sleep(0.05)
-                pygame.mixer.music.stop()
-            elif os.name == 'nt':
-                os.startfile(tmp)
-            else:
-                subprocess.Popen(["xdg-open", tmp])
-            try:
-                os.remove(tmp)
-            except Exception:
-                pass
+            if not is_current():
+                return
+            if not self._start_pygame_playback(tmp, generation):
+                return
+            set_status("▶ Играет")
+            while is_current() and self._pygame_playback_busy(generation):
+                _time.sleep(0.05)
+            self._stop_pygame_playback_if_current(generation)
         except Exception as e:
-            self._ui(messagebox.showerror, "Ошибка", str(e))
+            if is_current():
+                self._ui(messagebox.showerror, "Ошибка", str(e))
         finally:
-            self._ui(self.mix_lbl.config, text="")
+            if tmp and os.path.exists(tmp):
+                try:
+                    os.remove(tmp)
+                except OSError:
+                    LOGGER.warning("Could not remove temporary mix preview %s", tmp)
+            if is_current():
+                set_status("")
 
     def _stop_mix(self):
-        if PLAYER == "pygame":
-            try:
-                pygame.mixer.music.stop()
-            except Exception:
-                pass
+        self._invalidate_playback()
         self.mix_lbl.config(text="")
 
     def _save_mix(self):
-        if not self.mix_output_path.get():
+        out = self.mix_output_path.get()
+        if not out:
             messagebox.showwarning("!", "Укажите выходной файл")
             return
-        threading.Thread(target=self._save_mix_thread, daemon=True).start()
+        stem_paths, stem_volumes = self._collect_mix_settings()
+        if not self._begin_task("mix"):
+            return
+        threading.Thread(
+            target=self._save_mix_thread,
+            args=(stem_paths, stem_volumes, out),
+            daemon=True,
+        ).start()
 
-    def _save_mix_thread(self):
+    def _save_mix_thread(self, stem_paths, stem_volumes, out):
         try:
             self._ui(self._show_pb, self.mix_pb)
             self._status("Сведение…", Theme.ACCENT)
-            audio, sr = self._mix_stems()
-            write_audio(self.mix_output_path.get(), audio, sr, subtype="PCM_16")
+            audio, sr = self._mix_stems(stem_paths, stem_volumes)
+            write_audio(out, audio, sr, subtype="PCM_16")
             self._status("Микс сохранён ✓", Theme.SUCCESS)
-            self._ui(messagebox.showinfo, "Готово", f"Сохранено:\n{self.mix_output_path.get()}")
+            self._ui(messagebox.showinfo, "Готово", f"Сохранено:\n{out}")
         except Exception as e:
             self._status(f"Ошибка: {e}", Theme.DANGER)
             self._ui(messagebox.showerror, "Ошибка", str(e))
         finally:
+            self._end_task("mix")
             self._ui(self._hide_pb, self.mix_pb)
 
     # ── Track Analysis ──
@@ -1616,26 +1855,54 @@ class AudioEnhancerGUI:
             h, m = divmod(m, 60)
             return f"{h}:{m:02d}:{s:02d}" if h else f"{m}:{s:02d}"
 
+        def metric(value, unit):
+            return f"{value:.1f} {unit}" if np.isfinite(value) else "н/д"
+
+        channels = r['channels']
+        channel_label = {1: "моно", 2: "стерео"}.get(
+            channels, f"{channels}-канальный"
+        )
+        if channels >= 3:
+            stereo_section = [
+                "🔊 КАНАЛЫ",
+                "  Стерео-метрики: н/д (раскладка многоканального файла неизвестна)",
+            ]
+        else:
+            width = r['stereo_width']
+            width_label = (
+                'моно' if width < 0.05 else 'узко' if width < 0.2 else
+                'норм' if width < 0.5 else 'широко'
+            )
+            stereo_section = [
+                "🔊 СТЕРЕО",
+                f"  Моно: {'Да' if r['is_mono'] else 'Нет'}",
+                f"  Ширина: {width:.3f} ({width_label})",
+                f"  Корреляция L/R: {r['stereo_corr']:.3f}",
+            ]
+        peak_note = (
+            "выше 0 dBFS" if r['over_full_scale_samples'] else
+            "почти full scale" if r['peak_db'] >= -0.1 else
+            "малый запас" if r['peak_db'] > -1.0 else "OK"
+        )
+
         lines = [
             f"{'═' * 60}",
             f"  🔍 АНАЛИЗ: {r['filename']}",
             f"{'═' * 60}", "",
             f"📋 ФАЙЛ",
             f"  Формат:      {r['format']} / {r['subtype']}",
-            f"  Каналы:      {r['channels']} ({'стерео' if r['channels'] >= 2 else 'моно'})",
+            f"  Каналы:      {r['channels']} ({channel_label})",
             f"  Частота:     {r['sr']} Гц",
             f"  Длительность:{ft(r['duration'])} ({r['duration']:.2f} сек)",
             f"  Размер:      {r['file_size_mb']:.1f} МБ",
             f"  Битрейт:     {r['bitrate_kbps']:.0f} кбит/с", "",
             f"{'─' * 60}",
             f"🔊 ГРОМКОСТЬ",
-            f"  Пик:   {r['peak_db']:.1f} дБ  "
-            f"{'🔴КЛИП!' if r['peak_db'] >= -0.1 else '🟡опасно' if r['peak_db'] > -1 else '🟢OK'}",
-            f"  RMS:   {r['rms_db']:.1f} дБ",
-            f"  LUFS≈  {r['lufs_approx']:.1f}",
-            f"  ДД:    {r['dynamic_range_db']:.1f} дБ  "
-            f"{'🔴сжат' if r['dynamic_range_db'] < 6 else '🟡мало' if r['dynamic_range_db'] < 9 else '🟢OK'}",
-            f"  RMS диапазон: {r['loudness_range_db']:.1f} дБ", "",
+            f"  Sample peak: {r['peak_db']:.1f} dBFS ({peak_note})",
+            f"  RMS level:   {r['rms_db']:.1f} dBFS",
+            f"  Integrated:  {metric(r['lufs_integrated'], 'LUFS')}",
+            f"  Crest factor: {r['crest_factor_db']:.1f} dB",
+            f"  EBU LRA:     {metric(r['loudness_range_lu'], 'LU')}",
             f"{'─' * 60}",
             f"📊 СПЕКТРАЛЬНЫЙ БАЛАНС", "",
             f"  {'Полоса':<16} {'Диапазон':<14} {'%':>6} {'дБ':>8}",
@@ -1649,21 +1916,26 @@ class AudioEnhancerGUI:
             ('band_air', 'Воздух'),
         ]:
             b = r[key]
-            bar_len = min(25, int(b['pct'] / 2))
-            bar = '█' * bar_len + '░' * (25 - bar_len)
-            lines.append(f"  {name:<16} {b['range']:<14} {b['pct']:>5.1f}% {b['db']:>7.1f}")
+            if np.isfinite(b['pct']):
+                bar_len = min(25, max(0, int(b['pct'] / 2)))
+                bar = '█' * bar_len + '░' * (25 - bar_len)
+                pct_text = f"{b['pct']:>5.1f}%"
+            else:
+                bar = "частота недоступна"
+                pct_text = f"{'н/д':>6}"
+            db_text = f"{b['db']:>7.1f}" if np.isfinite(b['db']) else f"{'н/д':>7}"
+            lines.append(f"  {name:<16} {b['range']:<14} {pct_text} {db_text}")
             lines.append(f"  {'':16} {bar}")
 
+        def percent(value):
+            return f"{value:.0f}%" if np.isfinite(value) else "н/д"
+
         lines.extend([
-            "", f"  НЧ {r['pct_low']:.0f}% | СЧ {r['pct_mid']:.0f}% | ВЧ {r['pct_high']:.0f}%",
+            "", f"  НЧ {percent(r['pct_low'])} | СЧ {percent(r['pct_mid'])} | ВЧ {percent(r['pct_high'])}",
             f"  Центроид: {r['spectral_centroid_hz']:.0f} Гц  "
             f"({'тёмный' if r['spectral_centroid_hz'] < 1500 else 'нормальный' if r['spectral_centroid_hz'] < 3000 else 'яркий'})",
             "", f"{'─' * 60}",
-            f"🔊 СТЕРЕО",
-            f"  Моно: {'Да' if r['is_mono'] else 'Нет'}",
-            f"  Ширина: {r['stereo_width']:.3f}  "
-            f"({'моно' if r['stereo_width'] < 0.05 else 'узко' if r['stereo_width'] < 0.2 else 'норм' if r['stereo_width'] < 0.5 else 'широко'})",
-            f"  Корреляция L/R: {r['stereo_corr']:.3f}",
+            *stereo_section,
             "", f"{'─' * 60}",
             f"🎵 ХАРАКТЕР: {TrackAnalyzer.GENRE_PROFILES.get(r['character'], {}).get('label', r['character'])}",
             "", f"{'═' * 60}",
@@ -1686,7 +1958,7 @@ class AudioEnhancerGUI:
                 f"  EQ ВЧ:    {s.get('eq_high', 0):+.1f} дБ",
                 f"  Комп:     {s.get('comp_threshold', 0):.0f} дБ, ratio {s.get('comp_ratio', 2):.1f}",
                 f"  Лимитер:  {s.get('limiter', -0.5):.1f} дБ",
-                f"  Эксайтер: {s.get('exciter', 1.0):.1f}",
+                f"  Gain:     {s.get('output_gain_db', 0):+.1f} дБ",
                 f"  Реверб:   {s.get('reverb_wet', 0):.2f}",
             ])
         lines.extend(["", f"{'═' * 60}"])
@@ -1702,7 +1974,7 @@ class AudioEnhancerGUI:
         self.eq_high_gain.set(round(s.get('eq_high', 0), 1))
         self.compressor_threshold.set(round(s.get('comp_threshold', -18)))
         self.compressor_ratio.set(round(s.get('comp_ratio', 3), 1))
-        self.exciter_drive.set(round(s.get('exciter', 1.0), 1))
+        self.output_gain_db.set(round(s.get('output_gain_db', 0.0), 1))
         self.reverb_wet.set(round(s.get('reverb_wet', 0), 2))
         self.reverb_room_size.set(round(s.get('reverb_room', 0.3), 1))
         self.limiter_threshold.set(round(s.get('limiter', -0.5), 1))
@@ -1719,37 +1991,37 @@ class AudioEnhancerGUI:
         if not inp or not os.path.exists(inp):
             messagebox.showwarning("!", "Выберите файл")
             return
+        out = self.ad_output.get()
+        if not out:
+            out = os.path.splitext(inp)[0] + "_postprocessed.wav"
+            self.ad_output.set(out)
+        settings = {
+            'resample': self.ad_resample.get(),
+            'micro_pitch': self.ad_micro_pitch.get(),
+            'pitch_cents': self.ad_pitch_cents.get(),
+            'micro_tempo': self.ad_micro_tempo.get(),
+            'tempo_factor': self.ad_tempo_factor.get(),
+            'analog': self.ad_analog.get(),
+            'warmth': self.ad_warmth.get(),
+            'analog_noise': -60,
+            'room_tone': self.ad_room.get(),
+            'room_level': self.ad_room_level.get(),
+            'stereo_humanize': self.ad_stereo.get(),
+            'vinyl': self.ad_vinyl.get(),
+            'dither': self.ad_dither.get(),
+        }
         if not self._begin_task("antidetect"):
             return
-        if not self.ad_output.get():
-            self.ad_output.set(os.path.splitext(inp)[0] + "_clean.wav")
-        threading.Thread(target=self._t_antidetect, daemon=True).start()
+        threading.Thread(
+            target=self._t_antidetect, args=(inp, out, settings), daemon=True
+        ).start()
 
-    def _t_antidetect(self):
-        inp = self.ad_input.get()
-        out = self.ad_output.get()
+    def _t_antidetect(self, inp, out, settings):
         try:
             self._ui(self.ad_btn.config, state=tk.DISABLED)
             self._ui(self._show_pb, self.ad_pb)
             self._ui(self.ad_status.config, text="⏳ Обработка…")
             self._ui(self.ad_log.delete, "1.0", tk.END)
-
-            settings = {
-                'strip_metadata': self.ad_strip_meta.get(),
-                'resample': self.ad_resample.get(),
-                'micro_pitch': self.ad_micro_pitch.get(),
-                'pitch_cents': self.ad_pitch_cents.get(),
-                'micro_tempo': self.ad_micro_tempo.get(),
-                'tempo_factor': self.ad_tempo_factor.get(),
-                'analog': self.ad_analog.get(),
-                'warmth': self.ad_warmth.get(),
-                'analog_noise': -60,
-                'room_tone': self.ad_room.get(),
-                'room_level': self.ad_room_level.get(),
-                'stereo_humanize': self.ad_stereo.get(),
-                'vinyl': self.ad_vinyl.get(),
-                'dither': self.ad_dither.get(),
-            }
 
             processor = AntiDetectProcessor(inp)
 
@@ -1763,12 +2035,12 @@ class AudioEnhancerGUI:
 
             self._ui(lambda: (self.ad_log.insert(tk.END, f"\n💾 Сохранено: {out}\n"),
                               self.ad_log.see(tk.END)))
-            self._status("Анти-детект завершён ✓", Theme.SUCCESS)
+            self._status("Постобработка завершена ✓", Theme.SUCCESS)
             self._ui(self.ad_status.config, text="✓ Готово")
             self._ui(messagebox.showinfo, "Готово", f"Сохранено:\n{out}")
 
         except Exception as e:
-            LOGGER.exception("Antidetect failed")
+            LOGGER.exception("Audio post-processing failed")
             self._status(f"Ошибка: {e}", Theme.DANGER)
             self._ui(self.ad_status.config, text="")
             self._ui(messagebox.showerror, "Ошибка", str(e))
@@ -1786,7 +2058,10 @@ class AudioEnhancerGUI:
                   style="Sub.TLabel").pack(anchor=tk.W, pady=(0, 10))
         toolbar = ttk.Frame(c)
         toolbar.pack(fill=tk.X, pady=(0, 8))
-        ttk.Button(toolbar, text="Обновить", command=self._refresh_system_check, width=16).pack(side=tk.LEFT)
+        self.system_refresh_btn = ttk.Button(
+            toolbar, text="Обновить", command=self._refresh_system_check, width=16
+        )
+        self.system_refresh_btn.pack(side=tk.LEFT)
         self.system_text = scrolledtext.ScrolledText(
             c, height=28, wrap=tk.WORD, font=("Consolas", 10),
             bg=Theme.BG2, fg=Theme.FG, insertbackground=Theme.FG,
@@ -1796,17 +2071,35 @@ class AudioEnhancerGUI:
         self._refresh_system_check()
 
     def _refresh_system_check(self):
-        report = run_system_check()
-        lines = [
-            f"Python:   {report['python']}",
-            f"Platform: {report['platform']}",
-            "",
-            "Modules:",
-        ]
-        for name, status in report["modules"].items():
-            lines.append(f"  {name:<12} {status}")
+        if self._system_check_running:
+            return
+        self._system_check_running = True
+        self.system_refresh_btn.config(state=tk.DISABLED)
+        self.system_text.delete("1.0", tk.END)
+        self.system_text.insert("1.0", "Проверка окружения…\n")
+        threading.Thread(target=self._system_check_bg, daemon=True).start()
+
+    def _system_check_bg(self):
+        try:
+            report = run_system_check()
+            lines = [
+                f"Python:   {report['python']}",
+                f"Platform: {report['platform']}",
+                "",
+                "Modules:",
+            ]
+            for name, status in report["modules"].items():
+                lines.append(f"  {name:<12} {status}")
+        except Exception as exc:
+            LOGGER.exception("System check failed")
+            lines = [f"Проверка завершилась ошибкой: {exc}"]
+        self._ui(self._show_system_report, lines)
+
+    def _show_system_report(self, lines):
+        self._system_check_running = False
         self.system_text.delete("1.0", tk.END)
         self.system_text.insert("1.0", "\n".join(lines))
+        self.system_refresh_btn.config(state=tk.NORMAL)
 
     def __del__(self):
         if hasattr(self, '_rteq'):

@@ -44,10 +44,14 @@ class AIStemSeparator:
         log(f"Загрузка аудио: {os.path.basename(self.input_path)}")
         audio, sr = load_audio(self.input_path, sr=None, mono=False)
         if audio.ndim == 1:
-            audio = np.stack([audio, audio])
+            audio = audio[np.newaxis, :]
+        if audio.shape[0] > audio_channels:
+            raise ValueError(
+                f"Input has {audio.shape[0]} channels but {model_name} expects "
+                f"{audio_channels}. Convert/downmix the source explicitly first."
+            )
         while audio.shape[0] < audio_channels:
-            audio = np.concatenate([audio, audio[:1]])
-        audio = audio[:audio_channels]
+            audio = np.concatenate([audio, audio[:1]], axis=0)
 
         duration = audio.shape[1] / sr
         log(f"  ✓ {sr} Hz, {duration:.1f} сек, {audio.shape[0]} каналов")
@@ -109,6 +113,4 @@ class AIStemSeparator:
         return output_dir
 
 
-# ─────────────────────────────────────────────
-#  АНТИДЕТЕКТ
 # ─────────────────────────────────────────────

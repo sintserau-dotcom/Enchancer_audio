@@ -21,9 +21,12 @@ class AudioRestorer:
         if self.audio.dtype != np.float32:
             self.audio = self.audio.astype(np.float32)
         if self.audio.ndim == 1:
-            self.audio = np.stack([self.audio, self.audio], axis=0)
+            self.audio = self.audio[np.newaxis, :]
         elif self.audio.ndim == 2 and self.audio.shape[0] > 2:
-            self.audio = self.audio[:2, :]
+            raise ValueError(
+                f"Input has {self.audio.shape[0]} channels; restoration supports mono/stereo. "
+                "Convert the file to stereo first instead of silently dropping channels."
+            )
         self.audio = self.audio.T
 
     def reduce_noise(self, prop_decrease=0.3):
@@ -65,7 +68,7 @@ class AudioRestorer:
             self.reduce_noise(prop_decrease=settings.get("noise_prop", 0.4))
 
         gt = settings.get("gate_threshold", -80)
-        if settings.get("gate_enabled", False) and -75 < gt < -10:
+        if settings.get("gate_enabled", False):
             board.append(NoiseGate(
                 threshold_db=gt,
                 ratio=settings.get("gate_ratio", 2),
@@ -92,8 +95,9 @@ class AudioRestorer:
                 attack_ms=settings.get("compressor_attack", 10),
                 release_ms=settings.get("compressor_release", 250)))
 
-        if settings.get("exciter_drive", 1.0) > 1.0:
-            board.append(Gain(gain_db=settings["exciter_drive"] * 2))
+        output_gain_db = settings.get("output_gain_db", 0.0)
+        if output_gain_db != 0:
+            board.append(Gain(gain_db=output_gain_db))
 
         rw = settings.get("reverb_wet", 0)
         if rw > 0:
