@@ -159,6 +159,73 @@ class AudioMetricsTests(unittest.TestCase):
         self.assertEqual(get_audio_info(preview).channels, 1)
         self.assertEqual(audio.shape, (sample_rate, 1))
 
+    def test_antidetect_full_effect_chain_runs_with_pinned_dependencies(self):
+        sample_rate = 22050
+        time = np.arange(sample_rate * 2) / sample_rate
+        tone = 0.1 * np.sin(2 * np.pi * 440 * time).astype(np.float32)
+        source = self.tmp_dir / "postprocess_full_chain.wav"
+        write_audio(source, np.column_stack((tone, tone * 0.98)), sample_rate)
+        processor = AntiDetectProcessor(str(source))
+
+        original_length = processor.audio.shape[1]
+        processor.resample_chain(intermediate_sr=48000)
+        self.assertEqual(processor.audio.shape[1], original_length)
+
+        audio, output_sr = processor.process({
+            "resample": True,
+            "micro_pitch": True,
+            "pitch_cents": 3,
+            "micro_tempo": True,
+            "tempo_factor": 0.999,
+            "analog": True,
+            "warmth": 0.15,
+            "analog_noise": -72,
+            "room_tone": True,
+            "room_level": -65,
+            "stereo_humanize": True,
+            "vinyl": True,
+            "dither": True,
+        })
+
+        self.assertEqual(output_sr, sample_rate)
+        self.assertEqual(audio.ndim, 2)
+        self.assertEqual(audio.shape[1], 2)
+        self.assertGreater(audio.shape[0], 0)
+        self.assertTrue(np.isfinite(audio).all())
+
+    def test_restorer_full_effect_chain_runs(self):
+        sample_rate = 22050
+        time = np.arange(sample_rate) / sample_rate
+        rng = np.random.default_rng(123)
+        tone = (0.1 * np.sin(2 * np.pi * 440 * time) +
+                0.005 * rng.standard_normal(time.size)).astype(np.float32)
+        source = self.tmp_dir / "restorer_full_chain_in.wav"
+        output = self.tmp_dir / "restorer_full_chain_out.wav"
+        write_audio(source, np.column_stack((tone, tone * 0.98)), sample_rate)
+
+        AudioRestorer(str(source), str(output)).process({
+            "noise_reduction": True,
+            "noise_prop": 0.2,
+            "gate_enabled": True,
+            "gate_threshold": -60,
+            "gate_ratio": 2,
+            "deesser": True,
+            "eq_bass_gain": 1,
+            "eq_mid_gain": -1,
+            "eq_high_gain": 1,
+            "compressor_threshold": -18,
+            "compressor_ratio": 3,
+            "output_gain_db": -2,
+            "reverb_wet": 0.15,
+            "reverb_room_size": 0.3,
+            "limiter_threshold": -1,
+        })
+
+        rendered, rendered_sr = load_audio(output, sr=None, mono=False)
+        self.assertEqual(rendered_sr, sample_rate)
+        self.assertEqual(rendered.shape[0], 2)
+        self.assertTrue(np.isfinite(rendered).all())
+
     def test_restorer_output_gain_is_applied_in_decibels(self):
         sample_rate = 22050
         time = np.arange(sample_rate) / sample_rate
@@ -206,6 +273,36 @@ class AudioMetricsTests(unittest.TestCase):
                                 np.sqrt(np.mean(tone ** 2)))
 
         self.assertAlmostEqual(float(gain_db), 6.0, delta=0.15)
+        self.assertTrue(Path(preview_path).exists())
+        engine.cleanup()
+        self.assertFalse(Path(preview_path).exists())
+
+    def test_realtime_eq_full_preview_chain_renders_and_cleans_up(self):
+        sample_rate = 22050
+        time = np.arange(sample_rate) / sample_rate
+        tone = 0.08 * np.sin(2 * np.pi * 440 * time)
+        source = self.tmp_dir / "preview_full_chain_in.wav"
+        write_audio(source, np.column_stack((tone, tone)), sample_rate)
+        engine = RealtimeEQ()
+        engine.load(source)
+        self.addCleanup(engine.cleanup)
+
+        preview_path = engine.render({
+            "eq_bass_gain": 1.0,
+            "eq_mid_gain": -1.0,
+            "eq_high_gain": 1.0,
+            "compressor_threshold": -18.0,
+            "compressor_ratio": 3.0,
+            "output_gain_db": 0.0,
+            "reverb_wet": 0.1,
+            "reverb_room_size": 0.3,
+            "limiter_threshold": -1.0,
+        })
+        rendered, rendered_sr = load_audio(preview_path, sr=None, mono=False)
+
+        self.assertEqual(rendered_sr, 44100)
+        self.assertEqual(rendered.shape[0], 2)
+        self.assertTrue(np.isfinite(rendered).all())
         self.assertTrue(Path(preview_path).exists())
         engine.cleanup()
         self.assertFalse(Path(preview_path).exists())

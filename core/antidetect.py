@@ -19,18 +19,27 @@ class AntiDetectProcessor:
         self.original_peak = np.max(np.abs(self.audio))
 
     def resample_chain(self, intermediate_sr=48000):
-        """Ресемплинг туда-обратно.
-        v2: используем высококачественный ресемплинг (kaiser_best)."""
+        """Round-trip through a high-quality soxr resampler without changing length."""
         if self.sr == intermediate_sr:
             intermediate_sr = 96000
 
-        up = np.stack([librosa.resample(self.audio[ch], orig_sr=self.sr,
-                       target_sr=intermediate_sr, res_type='kaiser_best')
-                       for ch in range(self.audio.shape[0])])
+        original_length = self.audio.shape[1]
+        up = np.stack([librosa.resample(
+            self.audio[ch], orig_sr=self.sr, target_sr=intermediate_sr,
+            res_type='soxr_hq', fix=False,
+        ) for ch in range(self.audio.shape[0])])
+        resampled = np.stack([librosa.resample(
+            up[ch], orig_sr=intermediate_sr, target_sr=self.sr,
+            res_type='soxr_hq', fix=False,
+        ) for ch in range(up.shape[0])])
 
-        self.audio = np.stack([librosa.resample(up[ch], orig_sr=intermediate_sr,
-                               target_sr=self.sr, res_type='kaiser_best')
-                               for ch in range(up.shape[0])])
+        # Some sample-rate ratios round to a neighboring frame count. Keep the
+        # source duration stable rather than silently adding/removing samples.
+        if resampled.shape[1] < original_length:
+            resampled = np.pad(
+                resampled, ((0, 0), (0, original_length - resampled.shape[1]))
+            )
+        self.audio = resampled[:, :original_length].astype(np.float32, copy=False)
         return self
 
     def micro_pitch_shift(self, cents=3):
