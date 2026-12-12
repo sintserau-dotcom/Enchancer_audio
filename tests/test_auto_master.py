@@ -135,6 +135,34 @@ class AutoMasterTests(unittest.TestCase):
             self.assertEqual(source.read_bytes(), original_bytes)
             self.assertEqual(alias.read_bytes(), original_bytes)
 
+    def test_cleanup_failure_does_not_fail_a_successful_export(self):
+        """On Windows, deleting the temp file can raise PermissionError.
+
+        ``os.replace`` has already moved it away, so ``unlink(missing_ok=True)``
+        normally returns silently -- but a file still held open raises
+        PermissionError rather than FileNotFoundError. That must not turn a
+        finished export into an error.
+        """
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / "source.wav"
+            output = root / "mastered.wav"
+            write_audio(source, np.ones(48000, dtype=np.float32) * 0.1, 48000)
+
+            real_unlink = Path.unlink
+
+            def failing_unlink(self, *args, **kwargs):
+                raise PermissionError("file is in use by another process")
+
+            with mock.patch.object(Path, "unlink", failing_unlink):
+                result = auto_master(source, output)
+
+            self.assertAlmostEqual(result.input_lufs, result.input_lufs)
+            self.assertTrue(output.exists())
+
+            # And the helper still removes a real leftover when it can.
+            self.assertIs(Path.unlink, real_unlink)
+
     def test_failed_export_preserves_existing_destination(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

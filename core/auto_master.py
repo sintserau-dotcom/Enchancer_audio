@@ -5,8 +5,12 @@ import os
 from pathlib import Path
 import tempfile
 
+import logging
+
 import numpy as np
 from scipy.signal import resample_poly
+
+LOGGER = logging.getLogger(__name__)
 
 from shared.audio_io import get_audio_info, load_audio, write_audio
 from shared.loudness import measure_loudness
@@ -182,4 +186,13 @@ def auto_master(input_path, output_path, target_lufs=-14.0,
         os.replace(temp_file, output_file)
         return result
     finally:
-        temp_file.unlink(missing_ok=True)
+        # After a successful replace the temporary file no longer exists.
+        # ``missing_ok`` covers that, but on Windows a delete of a file still
+        # held open raises PermissionError instead of FileNotFoundError, so the
+        # cleanup must not be allowed to turn a successful export into a
+        # failure.
+        try:
+            temp_file.unlink(missing_ok=True)
+        except OSError:
+            LOGGER.debug("Could not remove temporary file %s", temp_file,
+                         exc_info=True)
