@@ -19,7 +19,7 @@ jobs:
       - name: Install test dependencies
         run: python -m pip install -r requirements-test.txt
       - name: Compile Python sources
-        run: python -m compileall -q core shared ui tests main.py mcp_server.py system_check.py
+        run: python -m compileall -q app core shared ui tests main.py mcp_server.py system_check.py
       - name: Check for undefined names and syntax errors
         run: |
           python -m pip install --quiet ruff

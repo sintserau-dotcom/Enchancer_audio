@@ -12,6 +12,12 @@
 - [`CHANGELOG.md`](../CHANGELOG.md) — заметки к релизам;
 - [`.github/workflows/tests.yml`](../.github/workflows/tests.yml) — Windows CI: `compileall`, `ruff check --select F,E9`, тесты.
 
+## `app/`
+
+- [`settings.py`](../app/settings.py) — чтение и атомарная запись `settings.json`, санитайзер значений и список недавних файлов;
+- [`presets.py`](../app/presets.py) — пресеты «Восстановления» и «Улучшения» с описаниями;
+- [`dpi.py`](../app/dpi.py) — DPI-awareness для Windows и подстройка масштаба Tk.
+
 ## `core/`
 
 - [`restorer.py`](../core/restorer.py) — восстановление и DSP-цепочка, `noise_report` о применённом шумоподавлении;
@@ -49,6 +55,7 @@
 - [`test_mcp_tools.py`](../tests/test_mcp_tools.py) — ограничения доступа, защита исходников, сквозная обработка и MCP-регистрация;
 - [`test_denoise_and_balance.py`](../tests/test_denoise_and_balance.py) — снижение шумового порога без потери сигнала, мягкость гейта, монотонность ползунка силы, тональный баланс и дизеринг;
 - [`test_limiter_and_preview.py`](../tests/test_limiter_and_preview.py) — прозрачность лимитера, сохранение стереообраза, независимость гейта от частоты дискретизации и совпадение превью с экспортом;
-- [`test_ui_fixes.py`](../tests/test_ui_fixes.py) — нейтральная оценка громкости, единый фильтр диалогов, сообщение для `.m4a` и подбор размера окна.
+- [`test_ui_fixes.py`](../tests/test_ui_fixes.py) — нейтральная оценка громкости, единый фильтр диалогов, сообщение для `.m4a` и подбор размера окна;
+- [`test_settings_and_presets.py`](../tests/test_settings_and_presets.py) — сохранение и восстановление настроек, устойчивость к повреждённому файлу, диапазоны пресетов, горячие клавиши и DPI.
 
-Всего 85 тестов, один GUI-тест пропускается вне Windows. Временные тестовые файлы, логи, стемы и экспорты исключены через [`.gitignore`](../.gitignore).
+Всего 121 тест, один GUI-тест пропускается вне Windows. Временные тестовые файлы, логи, стемы и экспорты исключены через [`.gitignore`](../.gitignore).
