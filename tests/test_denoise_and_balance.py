@@ -159,6 +159,113 @@ class DenoiseTests(unittest.TestCase):
         self.assertTrue(np.all(np.isfinite(processed)))
 
 
+class DenoiseMemoryTests(unittest.TestCase):
+    """The gate must not allocate in proportion to the length of the file.
+
+    The first version stacked every frame, their spectra and two float64
+    accumulators for the whole recording. A 5-minute stereo file needed ~1.9 GB
+    and the sandbox OOM-killed a 30-minute run, which is a normal podcast
+    length. These tests pin the behaviour that made it possible to process
+    those files at all, and they are written against ``tracemalloc`` so they
+    do not depend on the machine's total RAM.
+    """
+
+    @staticmethod
+    def _pauses(seconds, sample_rate):
+        """A signal with pauses, so a noise profile is actually built."""
+        rng = np.random.default_rng(5)
+        samples = int(sample_rate * seconds)
+        time = np.arange(samples) / sample_rate
+        # Pauses are half of every 20-second period: at 6 seconds there would
+        # be no pause at all and no profile.
+        gate = (np.sin(2 * np.pi * 0.05 * time) > 0.0).astype(np.float32)
+        signal = 0.2 * np.sin(2 * np.pi * 220 * time).astype(np.float32) * gate
+        return (signal + 0.01 * rng.standard_normal(samples).astype(np.float32))
+
+    def test_gate_memory_does_not_scale_with_length(self):
+        import tracemalloc
+
+        from core.denoise import reduce_noise
+
+        sample_rate = 48000
+        peaks = []
+        for seconds in (30, 120):
+            mono = self._pauses(seconds, sample_rate)
+            audio = np.stack([mono, mono]).astype(np.float32)
+            profile = estimate_noise_profile(audio, sample_rate)
+            self.assertTrue(profile.detected, "test signal must yield a profile")
+            tracemalloc.start()
+            reduce_noise(audio, sample_rate, profile, 0.6)
+            peak = tracemalloc.get_traced_memory()[1]
+            tracemalloc.stop()
+            peaks.append(peak)
+
+        # 4x the audio must not cost 4x the temporary memory. With the whole
+        # file in hand (the old behaviour) the ratio was ~4.1; the sliding
+        # window keeps it near 2 (the result itself plus the input copy).
+        self.assertLess(peaks[1] / peaks[0], 3.0,
+                        f"peak memory grew {peaks[1] / peaks[0]:.1f}x for 4x audio")
+
+    def test_peak_stays_far_below_the_old_whole_file_cost(self):
+        import tracemalloc
+
+        from core.denoise import reduce_noise
+
+        sample_rate = 48000
+        mono = self._pauses(120, sample_rate)
+        audio = np.stack([mono, mono]).astype(np.float32)
+        profile = estimate_noise_profile(audio, sample_rate)
+        tracemalloc.start()
+        reduce_noise(audio, sample_rate, profile, 0.6)
+        peak = tracemalloc.get_traced_memory()[1]
+        tracemalloc.stop()
+        # The old implementation needed roughly 16x the audio size
+        # (46 MB of audio -> 878 MB peak). Input plus result is 2x; everything
+        # above that is working memory and must stay small.
+        self.assertLess(peak, audio.nbytes * 6,
+                        f"working memory is {peak / audio.nbytes:.1f}x the audio size")
+
+    def test_output_is_identical_regardless_of_block_size(self):
+        """The block size only decides memory in flight, never the audio."""
+        import core.denoise as denoise
+
+        sample_rate = 48000
+        mono = self._pauses(20, sample_rate)
+        audio = np.stack([mono, mono * 0.9]).astype(np.float32)
+        profile = estimate_noise_profile(audio, sample_rate)
+
+        original = denoise._GATE_BLOCK_FRAMES
+        try:
+            denoise._GATE_BLOCK_FRAMES = 4096
+            reference = reduce_noise(audio, sample_rate, profile, 0.6)
+            denoise._GATE_BLOCK_FRAMES = 1
+            one_frame = reduce_noise(audio, sample_rate, profile, 0.6)
+            denoise._GATE_BLOCK_FRAMES = 7
+            odd = reduce_noise(audio, sample_rate, profile, 0.6)
+        finally:
+            denoise._GATE_BLOCK_FRAMES = original
+
+        self.assertTrue(np.array_equal(reference, one_frame))
+        self.assertTrue(np.array_equal(reference, odd))
+
+    def test_short_signal_still_produces_full_length_output(self):
+        """Shorter than one FFT frame and shorter than one block."""
+        from core.denoise import reduce_noise
+
+        sample_rate = 48000
+        reference = np.stack([self._pauses(20, sample_rate)] * 2).astype(np.float32)
+        # The profile comes from a 20-second stretch (one full pause period);
+        # the signal under test is then shorter than one frame, exactly one
+        # frame, and a few frames.
+        profile = estimate_noise_profile(reference, sample_rate)
+        self.assertTrue(profile.detected)
+        for samples in (500, 2048, 5000):
+            audio = reference[:, :samples]
+            out = reduce_noise(audio, sample_rate, profile, 0.6)
+            self.assertEqual(out.shape, audio.shape)
+            self.assertTrue(np.all(np.isfinite(out)))
+
+
 class BalanceAnalysisTests(unittest.TestCase):
     def _analyse(self, audio, sample_rate=SAMPLE_RATE):
         import tempfile
