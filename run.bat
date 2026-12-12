@@ -12,7 +12,7 @@ set "PYTHON_FOUND="
 rem Prefer the Python launcher, then fall back to python.exe on PATH.
 where py >nul 2>&1
 if not errorlevel 1 (
-    py -3 -c "import sys; assert sys.version_info.major > 3 or sys.version_info.major == 3 and sys.version_info.minor >= 11" >nul 2>&1
+    py -3 -c "import sys; assert sys.version_info.major == 3 and sys.version_info.minor >= 11" >nul 2>&1
     if not errorlevel 1 (
         set "PYTHON_FOUND=1"
         py -3 -c "import tkinter; tkinter.Tcl()" >nul 2>&1
@@ -22,7 +22,7 @@ if not errorlevel 1 (
 if not defined PYTHON_LAUNCHER (
     where python >nul 2>&1
     if not errorlevel 1 (
-        python -c "import sys; assert sys.version_info.major > 3 or sys.version_info.major == 3 and sys.version_info.minor >= 11" >nul 2>&1
+        python -c "import sys; assert sys.version_info.major == 3 and sys.version_info.minor >= 11" >nul 2>&1
         if not errorlevel 1 (
             set "PYTHON_FOUND=1"
             python -c "import tkinter; tkinter.Tcl()" >nul 2>&1
@@ -46,7 +46,7 @@ if not exist "%VENV_PY%" (
     if errorlevel 1 goto :pip_error
 )
 
-"%VENV_PY%" -c "import sys; assert sys.version_info.major > 3 or sys.version_info.major == 3 and sys.version_info.minor >= 11" >nul 2>&1
+"%VENV_PY%" -c "import sys; assert sys.version_info.major == 3 and sys.version_info.minor >= 11" >nul 2>&1
 if errorlevel 1 goto :venv_python_error
 "%VENV_PY%" -c "import tkinter; tkinter.Tcl()" >nul 2>&1
 if errorlevel 1 goto :tkinter_missing
