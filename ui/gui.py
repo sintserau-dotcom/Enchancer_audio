@@ -40,6 +40,8 @@ from app.settings import (DEFAULTS, MAX_RECENT_FILES, SettingsStore,
                           default_settings_path, sanitize as sanitize_settings)
 from core.analyzer import TrackAnalyzer
 from core.cancel import CancelToken, Cancelled
+from core.confidence import (analyse_confidence, CELL_NOISE, CELL_SIGNAL,
+                             CELL_UNCERTAIN)
 from core.auto_master import auto_master
 from core.restorer import AudioRestorer
 from core.realtime_eq import RealtimeEQ
@@ -463,6 +465,7 @@ class AudioEnhancerGUI:
             "reset": self._reset_current_tab,
             "clear_recent": self._clear_recent,
             "reset_zoom": self._reset_plot_zoom,
+            "confidence_map": self._show_confidence_map,
             "system_check": self._refresh_system_check,
             "open_config": lambda: self._open_folder(
                 default_settings_path().parent, "настроек"),
@@ -3018,6 +3021,104 @@ class AudioEnhancerGUI:
         self.system_text.delete("1.0", tk.END)
         self.system_text.insert("1.0", "\n".join(lines))
         self.system_refresh_btn.config(state=tk.NORMAL)
+
+    # ── Карта уверенности ─────────────────────
+    def _show_confidence_map(self):
+        """Show where the evidence says "noise" and where nothing may be touched.
+
+        The point is not another plot: it is a decision the user can check.
+        Every cell is the meeting point of independent tests (pauses, tonal
+        behaviour, continuity), and cells where they disagree are shown as
+        unknown instead of being quietly processed.
+        """
+        path = self.analyze_path.get() or self.input_path.get()
+        if not path or not os.path.exists(path):
+            messagebox.showwarning("Карта уверенности",
+                                   "Сначала выберите файл для анализа")
+            return
+        if not self._begin_task("confidence"):
+            return
+        win = tk.Toplevel(self.root)
+        win.title("Карта уверенности — что доказано шумом")
+        win.geometry("980x640")
+        win.configure(bg=Theme.BG)
+        header = ttk.Label(win, text="Анализ…", style="Hint.TLabel",
+                           wraplength=940, justify=tk.LEFT)
+        header.pack(fill=tk.X, padx=12, pady=(10, 4))
+        plot_frame = ttk.Frame(win)
+        plot_frame.pack(fill=tk.BOTH, expand=True, padx=12, pady=6)
+        legend = ttk.Label(win, text="", style="Hint.TLabel",
+                           wraplength=940, justify=tk.LEFT)
+        legend.pack(fill=tk.X, padx=12, pady=(0, 10))
+
+        def worker():
+            try:
+                audio, sr = load_audio(path, sr=None, mono=False, duration=90)
+                if audio.ndim == 1:
+                    audio = audio[np.newaxis, :]
+                result = analyse_confidence(audio, sr)
+                self._ui(self._render_confidence, win, plot_frame, header,
+                         legend, result, path)
+            except Exception as exc:
+                LOGGER.exception("Confidence map failed")
+                self._ui(messagebox.showerror, "Карта уверенности", str(exc))
+                self._ui(win.destroy)
+            finally:
+                self._end_task("confidence")
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _render_confidence(self, win, plot_frame, header, legend, result, path):
+        if not win.winfo_exists():
+            return
+        f = result.fractions()
+        parts = [
+            f"Файл: {os.path.basename(path)}",
+            result.verdict,
+            (f"Доказанный шум {f['noise'] * 100:.0f}% · сигнал "
+             f"{f['signal'] * 100:.0f}% · неясно {f['uncertain'] * 100:.0f}%"
+             + (f" · тишина {f['silent'] * 100:.0f}%" if f['silent'] > 0.01 else "")),
+        ]
+        if result.stats.get("truncated"):
+            parts.append(f"Показаны первые {result.stats['duration']:.0f} с.")
+        header.config(text="\n".join(parts))
+        legend.config(text=(
+            "Зелёный — все проверки согласны, что это шум. "
+            "Синий — все согласны, что это материал, и его нельзя трогать. "
+            "Серый — проверки расходятся: честный ответ «неизвестно», "
+            "и именно эти участки обычные денойзеры портят молча."))
+
+        if not HAS_MPL or Figure is None:
+            ttk.Label(plot_frame,
+                      text="Для карты нужен matplotlib").pack(pady=20)
+            return
+        fig = Figure(figsize=(9.4, 4.4), dpi=95, facecolor=Theme.BG)
+        ax = fig.add_subplot(111)
+        # Four-colour map: grey (unknown) makes disagreement visible at a glance.
+        from matplotlib.colors import ListedColormap
+        # Index order is the CELL_* value: silent, noise, signal, uncertain.
+        colours = {CELL_NOISE: "#25a35a", CELL_SIGNAL: "#3d7dd8",
+                   CELL_UNCERTAIN: "#8a8a8a", 0: "#2b2b2b"}
+        cmap = ListedColormap([colours[index] for index in range(4)])
+        ax.imshow(result.classes, aspect="auto", origin="lower", cmap=cmap,
+                  vmin=0, vmax=CELL_UNCERTAIN,
+                  extent=[result.times[0], result.times[-1],
+                          result.frequencies[0], result.frequencies[-1]])
+        ax.set_yscale("symlog", linthresh=500)
+        ax.set_ylim(0, 16000)
+        ax.set_xlabel("Время, с")
+        ax.set_ylabel("Частота, Гц")
+        ax.set_title("Что доказано: шум / материал / неизвестно", color="#ddd")
+        ax.tick_params(colors="#bbb")
+        for spine in ax.spines.values():
+            spine.set_color("#555")
+        ax.set_facecolor("#141414")
+        canvas = FigureCanvasTkAgg(fig, master=plot_frame)
+        canvas.draw()
+        canvas.get_tk_widget().pack(fill=tk.BOTH, expand=True)
+
+    def _del_placeholder(self):
+        pass
 
     def __del__(self):
         if hasattr(self, '_rteq'):
