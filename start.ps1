@@ -1,3 +1,5 @@
 $ErrorActionPreference = "Stop"
-Set-Location $PSScriptRoot
-python .\main.py
+
+$launcher = Join-Path $PSScriptRoot "run.bat"
+& $launcher
+exit $LASTEXITCODE

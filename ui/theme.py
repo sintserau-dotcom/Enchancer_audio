@@ -5,6 +5,7 @@ class Theme:
     BG2 = '#1a1a2e'
     CARD = '#16213e'
     ACCENT = '#4361ee'
+    ACCENT_TEXT = '#8da2ff'
     ACCENT2 = '#7209b7'
     SUCCESS = '#06d6a0'
     WARN = '#ffd166'
@@ -30,7 +31,7 @@ class Theme:
             ('TButton', dict(font=('Segoe UI', 10, 'bold'), padding=[12, 6],
                             background=cls.ACCENT, foreground='white', bordercolor=cls.ACCENT)),
             ('TLabelframe', dict(background=cls.BG, foreground=cls.ACCENT, bordercolor=cls.BORDER)),
-            ('TLabelframe.Label', dict(background=cls.BG, foreground=cls.ACCENT,
+            ('TLabelframe.Label', dict(background=cls.BG, foreground=cls.ACCENT_TEXT,
                                        font=('Segoe UI', 10, 'bold'))),
             ('TEntry', dict(fieldbackground=cls.ENTRY_BG, foreground=cls.FG,
                            insertcolor=cls.FG, bordercolor=cls.BORDER)),
@@ -40,7 +41,7 @@ class Theme:
             ('TProgressbar', dict(background=cls.ACCENT, troughcolor=cls.BG2)),
             ('Header.TLabel', dict(font=('Segoe UI', 16, 'bold'), foreground=cls.ACCENT, background=cls.BG)),
             ('Sub.TLabel', dict(font=('Segoe UI', 9), foreground=cls.FG_DIM, background=cls.BG)),
-            ('Hint.TLabel', dict(font=('Segoe UI', 8, 'italic'), foreground='#667788', background=cls.BG)),
+            ('Hint.TLabel', dict(font=('Segoe UI', 8, 'italic'), foreground=cls.FG_DIM, background=cls.BG)),
             ('Good.TLabel', dict(font=('Segoe UI', 10, 'bold'), foreground=cls.SUCCESS, background=cls.BG)),
             ('Bad.TLabel', dict(font=('Segoe UI', 10, 'bold'), foreground=cls.DANGER, background=cls.BG)),
             ('Status.TLabel', dict(font=('Segoe UI', 9), background=cls.BG2, foreground=cls.FG_DIM)),

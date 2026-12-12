@@ -1,5 +1,4 @@
 import contextlib
-import os
 import wave
 from dataclasses import dataclass
 from pathlib import Path
@@ -19,14 +18,13 @@ class AudioFileInfo:
     frames: int
 
 
-def _normalize_channels(audio):
+def _normalize_channels(audio, *, channels_first):
+    """Return mono as 1-D and multichannel audio as channels-first 2-D."""
     arr = np.asarray(audio, dtype=np.float32)
     if arr.ndim == 1:
         return arr
     if arr.ndim == 2:
-        if arr.shape[0] <= arr.shape[1]:
-            return arr
-        return arr.T
+        return arr if channels_first else arr.T
     raise ValueError(f"Unsupported audio shape: {arr.shape}")
 
 
@@ -49,9 +47,15 @@ def _to_mono(audio):
 
 
 def _load_with_soundfile(path):
+    # SoundFile returns frames-first; normalize it to the internal channel-first convention.
     audio, sr = sf.read(path, dtype="float32", always_2d=False)
-    audio = _normalize_channels(audio)
-    return audio, int(sr)
+    return _normalize_channels(audio, channels_first=False), int(sr)
+
+
+def _load_with_librosa(path):
+    # librosa returns channel-first audio when mono=False.
+    audio, sr = librosa.load(str(path), sr=None, mono=False)
+    return _normalize_channels(audio, channels_first=True), int(sr)
 
 
 def _load_wav_native(path):
@@ -81,28 +85,27 @@ def _load_wav_native(path):
             audio = data.astype(np.float32) / float(1 << (sample_width * 8 - 1))
     if channels > 1:
         audio = audio.reshape(-1, channels).T
-    return _normalize_channels(audio), int(sr)
+    return _normalize_channels(audio, channels_first=True), int(sr)
 
 
 def load_audio(path, sr=None, mono=False, duration=None):
+    """Load audio as float32, returning channels-first unless ``mono=True``.
+
+    Mono files are returned as a 1-D array. Multichannel files are returned as
+    ``(channels, samples)`` regardless of the backend's native layout.
+    """
     path = Path(path)
     errors = []
     loaders = []
     if path.suffix.lower() == ".wav":
         loaders.append(_load_wav_native)
-    loaders.extend([_load_with_soundfile, lambda p: librosa.load(str(p), sr=None, mono=False)])
+    loaders.extend([_load_with_soundfile, _load_with_librosa])
 
     audio = None
     sample_rate = None
     for loader in loaders:
         try:
-            result = loader(path)
-            if loader.__name__ == "<lambda>":
-                audio, sample_rate = result
-                audio = _normalize_channels(audio)
-                sample_rate = int(sample_rate)
-            else:
-                audio, sample_rate = result
+            audio, sample_rate = loader(path)
             break
         except Exception as exc:
             errors.append(f"{getattr(loader, '__name__', 'loader')}: {exc}")
@@ -122,11 +125,16 @@ def load_audio(path, sr=None, mono=False, duration=None):
     return audio.astype(np.float32), int(sample_rate)
 
 
-def write_audio(path, audio, sr, subtype="PCM_16", format=None):
+def write_audio(path, audio, sr, subtype="PCM_16", format=None, *, channels_first=False):
+    """Write mono or samples-first audio; set ``channels_first`` explicitly if needed."""
     path = Path(path)
     arr = np.asarray(audio, dtype=np.float32)
-    if arr.ndim == 2 and arr.shape[0] <= 8 and arr.shape[0] < arr.shape[1]:
+    if arr.ndim not in (1, 2):
+        raise ValueError(f"Audio must be 1-D or 2-D, got shape {arr.shape}")
+    if channels_first and arr.ndim == 2:
         arr = arr.T
+    if sr <= 0:
+        raise ValueError("Sample rate must be positive")
     try:
         sf.write(str(path), arr, sr, subtype=subtype, format=format)
         return
@@ -156,20 +164,36 @@ def get_audio_info(path):
             duration=info.duration,
             frames=info.frames,
         )
-    except Exception:
-        if path.suffix.lower() != ".wav":
-            raise
-        with contextlib.closing(wave.open(str(path), "rb")) as wav:
-            frames = wav.getnframes()
-            sr = wav.getframerate()
-            return AudioFileInfo(
-                format="WAV",
-                subtype=f"PCM_{wav.getsampwidth() * 8}",
-                channels=wav.getnchannels(),
-                samplerate=sr,
-                duration=frames / sr if sr else 0.0,
-                frames=frames,
-            )
+    except Exception as info_error:
+        if path.suffix.lower() == ".wav":
+            with contextlib.closing(wave.open(str(path), "rb")) as wav:
+                frames = wav.getnframes()
+                sr = wav.getframerate()
+                return AudioFileInfo(
+                    format="WAV",
+                    subtype=f"PCM_{wav.getsampwidth() * 8}",
+                    channels=wav.getnchannels(),
+                    samplerate=sr,
+                    duration=frames / sr if sr else 0.0,
+                    frames=frames,
+                )
+
+        try:
+            audio, sr = _load_with_librosa(path)
+        except Exception as load_error:
+            raise RuntimeError(
+                f"Failed to inspect audio '{path}': {info_error} | {load_error}"
+            ) from load_error
+        frames = audio.shape[-1]
+        channels = 1 if audio.ndim == 1 else audio.shape[0]
+        return AudioFileInfo(
+            format=path.suffix.lstrip(".").upper() or "UNKNOWN",
+            subtype="UNKNOWN",
+            channels=channels,
+            samplerate=sr,
+            duration=frames / sr if sr else 0.0,
+            frames=frames,
+        )
 
 
 def get_audio_duration(path):
