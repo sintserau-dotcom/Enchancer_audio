@@ -1,5 +1,4 @@
 import numpy as np
-import noisereduce as nr
 from pedalboard import (
     Compressor,
     Gain,
@@ -11,7 +10,9 @@ from pedalboard import (
     Pedalboard,
     Reverb,
 )
+from core.denoise import estimate_noise_profile, reduce_noise
 from shared.audio_io import load_audio, write_audio
+
 
 class AudioRestorer:
     def __init__(self, input_path, output_path):
@@ -28,24 +29,35 @@ class AudioRestorer:
                 "Convert the file to stereo first instead of silently dropping channels."
             )
         self.audio = self.audio.T
+        self.noise_report = None
 
     def reduce_noise(self, prop_decrease=0.3):
-        reduced = np.zeros_like(self.audio)
-        for ch in range(self.audio.shape[1]):
-            y = self.audio[:, ch]
-            y_nr = nr.reduce_noise(
-                y=y, sr=self.sr, stationary=False,
-                prop_decrease=prop_decrease,
-                freq_mask_smooth_hz=200, time_mask_smooth_ms=30)
-            n = len(y)
-            Y_orig = np.fft.rfft(y)
-            Y_nr = np.fft.rfft(y_nr)
-            freqs = np.fft.rfftfreq(n, d=1.0 / self.sr)
-            hf = freqs > 8000
-            Y_mix = Y_nr.copy()
-            Y_mix[hf] = 0.7 * Y_orig[hf] + 0.3 * Y_nr[hf]
-            reduced[:, ch] = np.fft.irfft(Y_mix, n=n)
-        self.audio = reduced.astype(np.float32)
+        """Denoise using a noise profile taken from quiet passages.
+
+        Returns this instance. ``self.noise_report`` describes what happened:
+        ``applied`` is ``False`` when the recording has no usable quiet region,
+        in which case the audio is left untouched instead of being degraded.
+        """
+        profile = estimate_noise_profile(self.audio.T, self.sr)
+        if not profile.detected:
+            self.noise_report = {
+                "applied": False,
+                "reason": profile.reason,
+                "dynamic_range_db": profile.dynamic_range_db,
+                "coverage": profile.coverage,
+            }
+            return self
+
+        self.audio = reduce_noise(
+            self.audio.T, self.sr, profile, prop_decrease=prop_decrease
+        ).T
+        self.noise_report = {
+            "applied": True,
+            "reason": "",
+            "dynamic_range_db": profile.dynamic_range_db,
+            "coverage": profile.coverage,
+            "prop_decrease": float(min(max(prop_decrease, 0.0), 1.0)),
+        }
         return self
 
     def apply_pedalboard(self, board):
@@ -59,7 +71,15 @@ class AudioRestorer:
         mx = np.max(np.abs(out))
         if mx > 1.0:
             out = out / mx * 0.95
-        write_audio(self.output_path, out.astype(np.float32), self.sr, subtype=subtype)
+        # Integer PCM exports get TPDF dither so quiet detail is not lost to
+        # truncation distortion; float exports need none.
+        write_audio(
+            self.output_path,
+            out.astype(np.float32),
+            self.sr,
+            subtype=subtype,
+            dither=subtype.startswith("PCM_"),
+        )
 
     def process(self, settings, output_subtype="PCM_16"):
         board = Pedalboard([])

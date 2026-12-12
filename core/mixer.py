@@ -49,6 +49,10 @@ def mix_stems(stem_paths, stem_volumes):
         raise ValueError("No loaded stems with non-zero volume")
 
     peak = float(np.max(np.abs(result)))
+    headroom_db = 20.0 * np.log10(0.95 / peak) if peak > 0 else 0.0
     if peak > 1.0:
+        # A single shared gain preserves the balance the user set. Report how
+        # much was taken off so the caller can tell the user why a quiet stem
+        # got quieter, instead of silently rescaling the mix.
         result = result * (0.95 / peak)
-    return result.T.astype(np.float32), sample_rate
+    return result.T.astype(np.float32), sample_rate, float(headroom_db)

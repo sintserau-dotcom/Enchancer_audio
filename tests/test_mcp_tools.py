@@ -105,8 +105,14 @@ class AudioMCPToolsTests(unittest.TestCase):
         self.assertEqual(output.name, "reference_enhanced.wav")
         self.assertEqual(sf.info(output).subtype, "PCM_24")
         self.assertEqual(self.input_path.read_bytes(), input_before)
-        self.assertTrue(result["restoration"]["noise_reduction_enabled"])
+        self.assertTrue(result["restoration"]["noise_reduction_requested"])
         self.assertFalse(result["restoration"]["pitch_or_timing_changed"])
+        # У сигнала без пауз профиль шума не строится, и это должно быть
+        # явно сообщено, а не замаскировано «успешной» обработкой.
+        self.assertFalse(result["restoration"]["noise_reduction_applied"])
+        self.assertIsNotNone(result["restoration"]["noise_reduction_skipped_reason"])
+        self.assertTrue(any("Noise reduction was NOT applied" in w
+                            for w in result["warnings"]))
         self.assertIn("input_lufs", result["mastering"])
         self.assertIsNotNone(result["analysis_before"]["integrated_lufs"])
         self.assertIsNotNone(result["analysis_after"]["integrated_lufs"])

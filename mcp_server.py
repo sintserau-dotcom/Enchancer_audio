@@ -20,12 +20,16 @@ server = FastMCP(
     "Audio Restorer + AI",
     instructions=(
         "Process files locally under ENCHANCER_AUDIO_ROOT only; never overwrite a source. "
-        "For a user asking to clean and improve a track, use enhance_audio: it performs "
-        "conservative noise reduction, analysis-guided EQ, and safe LUFS/true-peak mastering. "
-        "Use inspect_audio or analyze_track for diagnostics; auto_master alone only changes "
-        "overall gain. This project has no dedicated neural model for all generative artifacts, "
-        "so report the returned limitations and do not claim every artifact was removed. "
-        "Do not use pitch/time alteration or noise-adding post-processing as audio cleanup."
+        "For a user asking to clean and improve a track, use enhance_audio: it profiles the "
+        "noise floor from quiet passages, applies analysis-guided EQ, and then performs safe "
+        "LUFS/true-peak mastering. Denoising is skipped (and reported in warnings) when the "
+        "recording has no quiet region, because an unguided filter measurably damages dense "
+        "material. Use inspect_audio or analyze_track for diagnostics; auto_master alone only "
+        "changes overall gain. Tonal diagnoses use band levels relative to 500 Hz-2 kHz, not "
+        "percentage-of-energy splits. This project has no dedicated neural model for all "
+        "generative artifacts, so report the returned limitations and do not claim every "
+        "artifact was removed. Do not use pitch/time alteration or noise-adding "
+        "post-processing as audio cleanup."
     ),
 )
 _tools: AudioMCPTools | None = None

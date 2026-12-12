@@ -60,7 +60,7 @@ class AIStemSeparator:
             log(f"  Ресемплинг {sr} → {target_sr} Hz…")
             audio = np.stack([librosa.resample(audio[ch], orig_sr=sr, target_sr=target_sr)
                               for ch in range(audio.shape[0])])
-            log(f"  ✓ Ресемплинг завершён")
+            log("  ✓ Ресемплинг завершён")
 
         wav = torch.from_numpy(audio).float().unsqueeze(0)
         log(f"  Тензор: {wav.shape}")
@@ -69,10 +69,16 @@ class AIStemSeparator:
         wm, ws = ref.mean(), ref.std()
         wav = (wav - wm) / (ws + 1e-8)
 
+        # Demucs splits on a segment grid with ``overlap`` context; report the
+        # real number of inference windows instead of duration // segment,
+        # which disagreed with apply_model and confused users.
         segment = model.segment if hasattr(model, 'segment') and model.segment else None
         if segment:
-            n_chunks = max(1, int(np.ceil(duration / segment)))
-            log(f"  Обработка: ≈{n_chunks} сегментов")
+            overlap = 0.25
+            stride = max(1, int(round(segment * (1.0 - overlap))))
+            n_chunks = max(1, int(np.ceil(wav.shape[-1] / stride)))
+            log(f"  Обработка: ≈{n_chunks} окон инференса "
+                f"(сегмент {segment} сэмплов, перекрытие {overlap:.0%})")
 
         log("═" * 50)
         log("🔄 РАЗДЕЛЕНИЕ НАЧАТО…")

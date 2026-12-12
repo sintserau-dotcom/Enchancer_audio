@@ -14,6 +14,7 @@
 ## `core/`
 
 - [`restorer.py`](../core/restorer.py) — восстановление и DSP-цепочка;
+- [`denoise.py`](../core/denoise.py) — профиль шума по тихим участкам и стационарный спектральный гейт;
 - [`analyzer.py`](../core/analyzer.py) — спектр, громкость и эвристические рекомендации;
 - [`auto_master.py`](../core/auto_master.py) — gain-only LUFS-нормализация с 4× true-peak ceiling;
 - [`mcp_tools.py`](../core/mcp_tools.py) — ограниченный локальный анализ, восстановление и мастеринг для MCP;
@@ -43,6 +44,7 @@
 - [`test_auto_master.py`](../tests/test_auto_master.py) — LUFS-цели, true-peak safety и некорректные входы;
 - [`test_gui_smoke.py`](../tests/test_gui_smoke.py) — сборка окна и вкладок в Windows CI;
 - [`test_separator.py`](../tests/test_separator.py) — защита от неподдерживаемого surround;
-- [`test_mcp_tools.py`](../tests/test_mcp_tools.py) — ограничения доступа, защита исходников, сквозная обработка и MCP-регистрация.
+- [`test_mcp_tools.py`](../tests/test_mcp_tools.py) — ограничения доступа, защита исходников, сквозная обработка и MCP-регистрация;
+- [`test_denoise_and_balance.py`](../tests/test_denoise_and_balance.py) — снижение шумового порога без потери сигнала, тональный баланс и дизеринг.
 
 Временные тестовые файлы, логи, стемы и экспорты исключены через [`.gitignore`](../.gitignore).

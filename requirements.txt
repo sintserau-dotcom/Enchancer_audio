@@ -8,6 +8,9 @@ pygame-ce>=2.5,<3
 pyloudnorm>=0.1.1,<0.3
 scipy>=1.11,<2
 soundfile>=0.12,<1
-torch>=2.2,<3
-torchaudio>=2.2,<3
+# Torch is the one dependency whose exact build matters (CPU vs CUDA wheel) and
+# whose resolution is slow to change. The range below is the one this project is
+# tested against; see docs/INSTALLATION.md for pinning a CUDA build.
+torch>=2.2,<2.9
+torchaudio>=2.2,<2.9
 demucs>=4.0.1,<5
