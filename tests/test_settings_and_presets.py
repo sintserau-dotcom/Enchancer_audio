@@ -93,7 +93,13 @@ class SanitizeTest(unittest.TestCase):
         self.assertAlmostEqual(cleaned["noise_prop"], 0.5)
 
     def test_missing_paths_are_cleared(self):
-        cleaned = sanitize({"last_input": "/definitely/not/here.wav"})
+        # Build the path from a real temporary directory that has been removed:
+        # on Windows a literal "/definitely/..." resolves to a drive-qualified
+        # path, so a hard-coded POSIX string tests nothing there.
+        with tempfile.TemporaryDirectory() as tmp:
+            missing = str(Path(tmp) / "gone.wav")
+        self.assertFalse(Path(missing).exists())
+        cleaned = sanitize({"last_input": missing})
         self.assertEqual(cleaned["last_input"], "")
 
     def test_existing_paths_are_kept(self):
@@ -141,15 +147,17 @@ class RecentFilesTest(unittest.TestCase):
 
 class SettingsPathTest(unittest.TestCase):
     def test_environment_override_wins(self):
-        previous = os.environ.get("ENHANCER_AUDIO_CONFIG")
-        os.environ["ENHANCER_AUDIO_CONFIG"] = "/tmp/custom/s.json"
-        try:
-            self.assertEqual(default_settings_path(), Path("/tmp/custom/s.json"))
-        finally:
-            if previous is None:
-                os.environ.pop("ENHANCER_AUDIO_CONFIG", None)
-            else:
-                os.environ["ENHANCER_AUDIO_CONFIG"] = previous
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp) / "custom" / "s.json"
+            previous = os.environ.get("ENHANCER_AUDIO_CONFIG")
+            os.environ["ENHANCER_AUDIO_CONFIG"] = str(target)
+            try:
+                self.assertEqual(default_settings_path(), target)
+            finally:
+                if previous is None:
+                    os.environ.pop("ENHANCER_AUDIO_CONFIG", None)
+                else:
+                    os.environ["ENHANCER_AUDIO_CONFIG"] = previous
 
     def test_path_is_per_user_not_next_to_the_program(self):
         path = default_settings_path()

@@ -25,4 +25,16 @@ jobs:
           python -m pip install --quiet ruff
           python -m ruff check . --select F,E9
       - name: Run smoke and unit tests
-        run: python -m unittest discover -s tests -v
+        # Tee the output so a failure leaves a downloadable report even when the
+        # job log is unavailable from the agent sandbox.
+        shell: bash
+        run: python -m unittest discover -s tests -v 2>&1 | tee test-output.log
+      - name: Upload test report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-report
+          path: |
+            test-output.log
+            logs/
+          if-no-files-found: ignore

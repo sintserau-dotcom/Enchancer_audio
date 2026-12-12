@@ -532,20 +532,26 @@ class AudioEnhancerGUI:
     def _on_close(self):
         self._closing = True
         self._invalidate_playback()
-        if PLAYER == "pygame":
-            with self._playback_lock:
-                try:
-                    pygame.mixer.music.stop()
-                    pygame.quit()
-                except Exception:
-                    pass
         self._rteq.cleanup()
         # Save last, so a slow shutdown still stores what the user set.
         try:
             self._save_settings()
         except Exception:
             LOGGER.exception("Saving settings failed")
-        self.root.destroy()
+        # pygame.quit() tears down the mixer module globally: a second window in
+        # the same process (tests, or a restart without a fresh interpreter)
+        # would then fail to play anything. Stop the playback instead and leave
+        # the module usable.
+        if pygame is not None:
+            try:
+                pygame.mixer.music.stop()
+            except Exception:
+                LOGGER.debug("Stopping playback on close failed", exc_info=True)
+        try:
+            self.root.destroy()
+        except tk.TclError:
+            # Already destroyed (double close from a menu and the window button).
+            pass
 
     def _status(self, msg, color=Theme.FG_DIM):
         self._ui(self.status_bar.config, text=f"  {msg}", foreground=color)

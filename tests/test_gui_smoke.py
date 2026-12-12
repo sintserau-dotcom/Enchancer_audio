@@ -1,3 +1,5 @@
+import os
+import tempfile
 import threading
 import unittest
 
@@ -9,6 +11,24 @@ except ImportError:
 
 @unittest.skipIf(tk is None, "tkinter is unavailable in this environment")
 class GuiSmokeTests(unittest.TestCase):
+    def setUp(self):
+        # The window saves its state on close. Point that at a temporary file so
+        # a test run never writes into the real user profile (the CI machine has
+        # a read-only or redirected APPDATA, and a developer machine keeps their
+        # own settings intact).
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self._previous_config = os.environ.get("ENHANCER_AUDIO_CONFIG")
+        os.environ["ENHANCER_AUDIO_CONFIG"] = os.path.join(
+            self._tmp.name, "settings.json")
+        self.addCleanup(self._restore_config)
+
+    def _restore_config(self):
+        if self._previous_config is None:
+            os.environ.pop("ENHANCER_AUDIO_CONFIG", None)
+        else:
+            os.environ["ENHANCER_AUDIO_CONFIG"] = self._previous_config
+
     def test_main_window_builds_all_tabs_and_closes(self):
         try:
             root = tk.Tk()
