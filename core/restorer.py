@@ -54,14 +54,14 @@ class AudioRestorer:
         self.audio = processed.T
         return self
 
-    def save(self):
+    def save(self, subtype="PCM_16"):
         out = self.audio.copy()
         mx = np.max(np.abs(out))
         if mx > 1.0:
             out = out / mx * 0.95
-        write_audio(self.output_path, out.astype(np.float32), self.sr, subtype="PCM_16")
+        write_audio(self.output_path, out.astype(np.float32), self.sr, subtype=subtype)
 
-    def process(self, settings):
+    def process(self, settings, output_subtype="PCM_16"):
         board = Pedalboard([])
 
         if settings.get("noise_reduction", False):
@@ -110,7 +110,7 @@ class AudioRestorer:
             board.append(Limiter(threshold_db=lt, release_ms=80))
 
         self.apply_pedalboard(board)
-        self.save()
+        self.save(subtype=output_subtype)
 
 
 # ─────────────────────────────────────────────

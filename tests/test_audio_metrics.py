@@ -226,6 +226,29 @@ class AudioMetricsTests(unittest.TestCase):
         self.assertEqual(rendered.shape[0], 2)
         self.assertTrue(np.isfinite(rendered).all())
 
+    def test_restorer_can_export_pcm24_for_high_quality_intermediate(self):
+        sample_rate = 22050
+        time = np.arange(sample_rate) / sample_rate
+        tone = 0.1 * np.sin(2 * np.pi * 440 * time).astype(np.float32)
+        source = self.tmp_dir / "restorer_pcm24_in.wav"
+        output = self.tmp_dir / "restorer_pcm24_out.wav"
+        write_audio(source, tone, sample_rate)
+
+        AudioRestorer(str(source), str(output)).process(
+            {
+                "noise_reduction": False,
+                "gate_enabled": False,
+                "deesser": False,
+                "compressor_threshold": 0,
+                "output_gain_db": 0,
+                "reverb_wet": 0,
+                "limiter_threshold": 0,
+            },
+            output_subtype="PCM_24",
+        )
+
+        self.assertEqual(get_audio_info(output).subtype, "PCM_24")
+
     def test_restorer_output_gain_is_applied_in_decibels(self):
         sample_rate = 22050
         time = np.arange(sample_rate) / sample_rate
