@@ -12,6 +12,7 @@
 
 - [`restorer.py`](../core/restorer.py) — восстановление и DSP-цепочка;
 - [`analyzer.py`](../core/analyzer.py) — спектр, громкость и эвристические рекомендации;
+- [`auto_master.py`](../core/auto_master.py) — gain-only LUFS-нормализация с 4× true-peak ceiling;
 - [`mixer.py`](../core/mixer.py) — сведение стемов Demucs на 4/6 дорожек;
 - [`realtime_eq.py`](../core/realtime_eq.py) — рендер EQ-превью;
 - [`separator.py`](../core/separator.py) — AI-разделение через Demucs;
@@ -34,6 +35,9 @@
 ## `tests/`
 
 - [`test_smoke.py`](../tests/test_smoke.py) — roundtrip I/O и базовый pipeline;
-- [`test_audio_metrics.py`](../tests/test_audio_metrics.py) — тесты спектра, метрик, surround-guard и 6-стемного микшера.
+- [`test_audio_metrics.py`](../tests/test_audio_metrics.py) — спектр, метрики, полные DSP-цепочки и микшер;
+- [`test_auto_master.py`](../tests/test_auto_master.py) — LUFS-цели, true-peak safety и некорректные входы;
+- [`test_gui_smoke.py`](../tests/test_gui_smoke.py) — сборка окна и вкладок в Windows CI;
+- [`test_separator.py`](../tests/test_separator.py) — защита от неподдерживаемого surround.
 
 Временные тестовые файлы, логи, стемы и экспорты исключены через [`.gitignore`](../.gitignore).

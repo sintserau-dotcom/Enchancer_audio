@@ -22,7 +22,7 @@ class GuiSmokeTests(unittest.TestCase):
 
             app = AudioEnhancerGUI(root)
             root.update_idletasks()
-            self.assertEqual(len(app.notebook.tabs()), 8)
+            self.assertEqual(len(app.notebook.tabs()), 9)
 
             received = []
             worker = threading.Thread(

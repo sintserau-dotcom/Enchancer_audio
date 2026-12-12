@@ -33,6 +33,7 @@ from ui.theme import Theme
 from ui.tooltip import ToolTip
 
 from core.analyzer import TrackAnalyzer
+from core.auto_master import auto_master
 from core.restorer import AudioRestorer
 from core.realtime_eq import RealtimeEQ
 from core.separator import AIStemSeparator
@@ -58,6 +59,10 @@ class AudioEnhancerGUI:
         # ── Пути ──
         self.input_path = tk.StringVar()
         self.output_path = tk.StringVar()
+        self.auto_master_input = tk.StringVar()
+        self.auto_master_output = tk.StringVar()
+        self.auto_master_target_lufs = tk.DoubleVar(value=-14.0)
+        self.auto_master_true_peak = tk.DoubleVar(value=-1.0)
         self.ai_input_path = tk.StringVar()
         self.ai_output_folder = tk.StringVar(value="./separated")
         self.ai_model_var = tk.StringVar(value="htdemucs")
@@ -292,6 +297,7 @@ class AudioEnhancerGUI:
         for attr, title, builder in [
             ("restore_frame", "🧹 Восстановление", self._tab_restore),
             ("enhance_frame", "✨ Улучшение", self._tab_enhance),
+            ("auto_master_frame", "🎚 Автомастеринг", self._tab_auto_master),
             ("player_frame", "🎧 Плеер A/B", self._tab_player),
             ("ai_frame", "🤖 AI Стемы", self._tab_ai),
             ("mix_frame", "🎚 Сведение", self._tab_mix),
@@ -502,6 +508,247 @@ class AudioEnhancerGUI:
         self.enhance_pb = ttk.Progressbar(c, mode="indeterminate")
 
         self._tick_rteq()
+
+    def _tab_auto_master(self):
+        c = ttk.Frame(self.auto_master_frame, padding=16)
+        c.pack(fill=tk.BOTH, expand=True)
+        c.columnconfigure(1, weight=1)
+
+        ttk.Label(c, text="Автомастеринг музыки",
+                  style="Header.TLabel").grid(row=0, column=0, columnspan=4,
+                                               sticky=tk.W)
+        ttk.Label(
+            c,
+            text="Один запуск: измерение LUFS → безопасная нормализация уровня → проверка true peak.",
+            style="Sub.TLabel",
+            wraplength=900,
+        ).grid(row=1, column=0, columnspan=4, sticky=tk.W, pady=(2, 12))
+
+        files = ttk.LabelFrame(c, text="  Файлы  ", padding=10)
+        files.grid(row=2, column=0, columnspan=4, sticky="ew", pady=6)
+        files.columnconfigure(1, weight=1)
+        ttk.Label(files, text="Источник:", width=12).grid(row=0, column=0, sticky=tk.W, pady=4)
+        ttk.Entry(files, textvariable=self.auto_master_input).grid(
+            row=0, column=1, sticky="ew", padx=6, pady=4
+        )
+        ttk.Button(files, text="Обзор…", command=self._browse_auto_master_input).grid(
+            row=0, column=2, padx=4, pady=4
+        )
+        ttk.Button(files, text="Из приложения", command=self._use_app_audio).grid(
+            row=0, column=3, padx=4, pady=4
+        )
+
+        ttk.Label(files, text="Результат:", width=12).grid(row=1, column=0, sticky=tk.W, pady=4)
+        ttk.Entry(files, textvariable=self.auto_master_output).grid(
+            row=1, column=1, sticky="ew", padx=6, pady=4
+        )
+        ttk.Button(files, text="Сохранить как…", command=self._choose_auto_master_output).grid(
+            row=1, column=2, columnspan=2, sticky=tk.W, padx=4, pady=4
+        )
+
+        targets = ttk.LabelFrame(c, text="  Цели  ", padding=10)
+        targets.grid(row=3, column=0, columnspan=4, sticky="ew", pady=8)
+        ttk.Label(targets, text="Целевая интегральная громкость:").grid(
+            row=0, column=0, sticky=tk.W, padx=(4, 12), pady=4
+        )
+        ttk.Spinbox(
+            targets, from_=-36.0, to=-6.0, increment=0.5, width=8,
+            textvariable=self.auto_master_target_lufs,
+        ).grid(row=0, column=1, sticky=tk.W, pady=4)
+        ttk.Label(targets, text="LUFS").grid(row=0, column=2, sticky=tk.W, padx=(4, 20))
+        ttk.Label(targets, text="Потолок true peak:").grid(
+            row=1, column=0, sticky=tk.W, padx=(4, 12), pady=4
+        )
+        ttk.Spinbox(
+            targets, from_=-6.0, to=-0.1, increment=0.1, width=8,
+            textvariable=self.auto_master_true_peak,
+        ).grid(row=1, column=1, sticky=tk.W, pady=4)
+        ttk.Label(targets, text="dBTP (оценка 4×)").grid(
+            row=1, column=2, sticky=tk.W, padx=(4, 20)
+        )
+        ttk.Label(
+            targets,
+            text="Стартовый пресет: −14 LUFS / −1 dBTP. Цель можно изменить; это не универсальный мастер для любого жанра.",
+            style="Hint.TLabel",
+            wraplength=760,
+        ).grid(row=2, column=0, columnspan=4, sticky=tk.W, padx=4, pady=(6, 2))
+
+        ttk.Label(
+            c,
+            text="Автоматический режим пока меняет только общий уровень: не добавляет EQ, компрессию или реверб, чтобы не угадывать тембр и динамику музыки.",
+            style="Sub.TLabel",
+            wraplength=900,
+        ).grid(row=4, column=0, columnspan=4, sticky=tk.W, pady=(4, 8))
+
+        controls = ttk.Frame(c)
+        controls.grid(row=5, column=0, columnspan=4, sticky=tk.W, pady=6)
+        self.auto_master_btn = ttk.Button(
+            controls, text="🎚  Улучшить автоматически", command=self._do_auto_master, width=28
+        )
+        self.auto_master_btn.pack(side=tk.LEFT, padx=(0, 8))
+        self.auto_master_ab_btn = ttk.Button(
+            controls, text="Открыть A/B-сравнение", command=self._open_auto_master_ab,
+            state=tk.DISABLED,
+        )
+        self.auto_master_ab_btn.pack(side=tk.LEFT)
+        self.auto_master_pb = ttk.Progressbar(c, mode="indeterminate")
+        self.auto_master_pb.grid(row=6, column=0, columnspan=4, sticky="ew", pady=4)
+        self.auto_master_pb.grid_remove()
+
+        ttk.Label(c, text="Отчёт измерений", style="Header.TLabel").grid(
+            row=7, column=0, columnspan=4, sticky=tk.W, pady=(10, 4)
+        )
+        self.auto_master_report = scrolledtext.ScrolledText(
+            c, height=16, wrap=tk.WORD, font=("Consolas", 10),
+            bg=Theme.BG2, fg=Theme.FG, insertbackground=Theme.FG,
+            selectbackground=Theme.ACCENT, relief="flat", state=tk.DISABLED,
+        )
+        self.auto_master_report.grid(row=8, column=0, columnspan=4, sticky="nsew")
+        c.rowconfigure(8, weight=1)
+
+    def _browse_auto_master_input(self):
+        path = filedialog.askopenfilename(
+            filetypes=[("Audio", "*.wav *.flac *.mp3 *.ogg *.m4a"), ("All files", "*.*")]
+        )
+        if path:
+            self.auto_master_input.set(path)
+            self.auto_master_output.set(os.path.splitext(path)[0] + "_mastered.wav")
+            self.auto_master_ab_btn.config(state=tk.DISABLED)
+
+    def _choose_auto_master_output(self):
+        source = self.auto_master_input.get().strip()
+        initial = os.path.splitext(source)[0] + "_mastered.wav" if source else "mastered.wav"
+        path = filedialog.asksaveasfilename(
+            defaultextension=".wav", initialfile=os.path.basename(initial),
+            initialdir=os.path.dirname(initial) or None,
+            filetypes=[("24-bit WAV", "*.wav")],
+        )
+        if path:
+            self.auto_master_output.set(path)
+
+    def _use_app_audio(self):
+        candidates = (
+            self.output_path.get(),
+            self.input_path.get(),
+            self.analyze_path.get(),
+        )
+        source = next((path for path in candidates if path and os.path.isfile(path)), "")
+        if not source:
+            messagebox.showinfo("Автомастеринг", "Сначала загрузите аудио в одну из вкладок приложения.")
+            return
+        self.auto_master_input.set(source)
+        self.auto_master_output.set(os.path.splitext(source)[0] + "_mastered.wav")
+        self.auto_master_ab_btn.config(state=tk.DISABLED)
+
+    def _show_auto_master_progress(self):
+        self.auto_master_pb.grid()
+        self.auto_master_pb.start(12)
+
+    def _hide_auto_master_progress(self):
+        self.auto_master_pb.stop()
+        self.auto_master_pb.grid_remove()
+
+    def _do_auto_master(self):
+        source = self.auto_master_input.get().strip()
+        if not source or not os.path.isfile(source):
+            messagebox.showwarning("Автомастеринг", "Выберите существующий музыкальный файл.")
+            return
+        try:
+            target_lufs = float(self.auto_master_target_lufs.get())
+            true_peak_ceiling = float(self.auto_master_true_peak.get())
+        except (tk.TclError, TypeError, ValueError):
+            messagebox.showwarning("Автомастеринг", "Проверьте значения LUFS и true peak.")
+            return
+
+        output = self.auto_master_output.get().strip()
+        if not output:
+            output = os.path.splitext(source)[0] + "_mastered.wav"
+            self.auto_master_output.set(output)
+        if os.path.abspath(source) == os.path.abspath(output):
+            messagebox.showwarning("Автомастеринг", "Результат должен быть отдельным файлом; источник не перезаписывается.")
+            return
+        if not output.lower().endswith(".wav"):
+            messagebox.showwarning("Автомастеринг", "Для мастера выберите WAV-файл.")
+            return
+        if os.path.exists(output) and not messagebox.askyesno(
+                "Перезаписать файл?", f"Файл уже существует:\n{output}\n\nЗаменить его?"):
+            return
+        if not self._begin_task("auto_master"):
+            return
+
+        self.auto_master_btn.config(state=tk.DISABLED)
+        self.auto_master_ab_btn.config(state=tk.DISABLED)
+        self._show_auto_master_progress()
+        self._status("Измеряю громкость и создаю WAV-мастер…", Theme.ACCENT)
+        threading.Thread(
+            target=self._t_auto_master,
+            args=(source, output, target_lufs, true_peak_ceiling),
+            daemon=True,
+        ).start()
+
+    def _t_auto_master(self, source, output, target_lufs, true_peak_ceiling):
+        try:
+            result = auto_master(
+                source, output, target_lufs=target_lufs,
+                true_peak_ceiling_dbtp=true_peak_ceiling,
+            )
+            self._ui(self._show_auto_master_result, result, source, output)
+            self._status("Автомастеринг завершён ✓", Theme.SUCCESS)
+        except Exception as exc:
+            LOGGER.exception("Automatic music mastering failed")
+            self._ui(self._show_auto_master_error, str(exc))
+            self._status(f"Автомастеринг: {exc}", Theme.DANGER)
+        finally:
+            self._end_task("auto_master")
+            self._ui(self._hide_auto_master_progress)
+            self._ui(self.auto_master_btn.config, state=tk.NORMAL)
+
+    def _show_auto_master_error(self, message):
+        self.auto_master_report.configure(state=tk.NORMAL)
+        self.auto_master_report.delete("1.0", tk.END)
+        self.auto_master_report.insert("1.0", f"Обработка не завершена.\n{message}")
+        self.auto_master_report.configure(state=tk.DISABLED)
+
+    def _show_auto_master_result(self, result, source, output):
+        if result.true_peak_limited and not result.target_reached:
+            target_message = "Цель LUFS ограничена потолком true peak; сохранён более тихий безопасный уровень."
+        elif result.target_reached:
+            target_message = "Целевой уровень достигнут в пределах допуска измерения."
+        else:
+            target_message = "Измеренный выходной LUFS немного отличается от цели; проверьте файл на слух."
+
+        report = "\n".join([
+            "АВТОМАСТЕРИНГ МУЗЫКИ — ОТЧЁТ",
+            "=" * 38,
+            f"Источник: {source}",
+            f"Результат: {output}",
+            f"Формат: WAV PCM 24-bit | {result.sample_rate} Hz | {result.channels} ch | {result.duration:.2f} s",
+            "",
+            f"Integrated loudness: {result.input_lufs:.2f} → {result.output_lufs:.2f} LUFS",
+            f"Цель: {result.target_lufs:.1f} LUFS — {target_message}",
+            f"Sample peak: {result.input_sample_peak_dbfs:.2f} → {result.output_sample_peak_dbfs:.2f} dBFS",
+            f"True peak (4×): {result.input_true_peak_dbtp:.2f} → {result.output_true_peak_dbtp:.2f} dBTP",
+            f"Потолок true peak: {result.true_peak_ceiling_dbtp:.1f} dBTP "
+            f"(запас {result.true_peak_safety_margin_db:.1f} dB)",
+            f"Изменение уровня: {result.applied_gain_db:+.2f} dB",
+            "",
+            "Обработка: нормализация общего уровня. Автоматические EQ/компрессия/реверб не применялись.",
+        ])
+        self.auto_master_report.configure(state=tk.NORMAL)
+        self.auto_master_report.delete("1.0", tk.END)
+        self.auto_master_report.insert("1.0", report)
+        self.auto_master_report.configure(state=tk.DISABLED)
+        self.player_orig_var.set(source)
+        self.player_proc_var.set(output)
+        self.auto_master_ab_btn.config(state=tk.NORMAL)
+
+    def _open_auto_master_ab(self):
+        source = self.player_orig_var.get()
+        output = self.player_proc_var.get()
+        if not (source and output and os.path.isfile(source) and os.path.isfile(output)):
+            messagebox.showinfo("A/B-сравнение", "Сначала создайте автомастер-файл.")
+            return
+        self.notebook.select(self.player_frame)
 
     def _eq_slider(self, parent, label, var, lo, hi, tooltip=""):
         """Полноширинный слайдер с автообновлением."""
