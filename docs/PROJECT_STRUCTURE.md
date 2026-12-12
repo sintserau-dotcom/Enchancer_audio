@@ -5,27 +5,28 @@
 - [`main.py`](../main.py) — запуск GUI;
 - [`system_check.py`](../system_check.py) — CLI-проверка окружения;
 - [`mcp_server.py`](../mcp_server.py) — необязательный MCP-сервер по stdio;
+- [`run.bat`](../run.bat) и [`start.ps1`](../start.ps1) — установка зависимостей и запуск GUI;
 - [`requirements.txt`](../requirements.txt) — ограничения версий runtime-зависимостей;
 - [`requirements-mcp.txt`](../requirements-mcp.txt) — зависимости MCP-сервера и DSP-восстановления без GUI, Demucs и Torch;
 - [`requirements-test.txt`](../requirements-test.txt) — версии для core- и MCP-тестов;
-- [`CHANGELOG.md`](../CHANGELOG.md) — заметки к релизам.
-- [`.github/workflows/tests.yml`](../.github/workflows/tests.yml) — Windows CI.
+- [`CHANGELOG.md`](../CHANGELOG.md) — заметки к релизам;
+- [`.github/workflows/tests.yml`](../.github/workflows/tests.yml) — Windows CI: `compileall`, `ruff check --select F,E9`, тесты.
 
 ## `core/`
 
-- [`restorer.py`](../core/restorer.py) — восстановление и DSP-цепочка;
-- [`denoise.py`](../core/denoise.py) — профиль шума по тихим участкам и стационарный спектральный гейт;
+- [`restorer.py`](../core/restorer.py) — восстановление и DSP-цепочка, `noise_report` о применённом шумоподавлении;
+- [`denoise.py`](../core/denoise.py) — профиль шума по тихим участкам и мягкий спектральный гейт (собственная реализация на `numpy`, без `noisereduce`): `NoiseProfile`, `estimate_noise_profile`, `reduce_noise`;
 - [`analyzer.py`](../core/analyzer.py) — спектр, громкость и эвристические рекомендации;
 - [`auto_master.py`](../core/auto_master.py) — gain-only LUFS-нормализация с 4× true-peak ceiling;
 - [`mcp_tools.py`](../core/mcp_tools.py) — ограниченный локальный анализ, восстановление и мастеринг для MCP;
-- [`mixer.py`](../core/mixer.py) — сведение стемов Demucs на 4/6 дорожек;
+- [`mixer.py`](../core/mixer.py) — сведение стемов Demucs на 4/6 дорожек, возвращает `(audio, sr, headroom_db)`;
 - [`realtime_eq.py`](../core/realtime_eq.py) — рендер EQ-превью;
 - [`separator.py`](../core/separator.py) — AI-разделение через Demucs;
 - [`antidetect.py`](../core/antidetect.py) — дополнительная постобработка аудио.
 
 ## `shared/`
 
-- [`audio_io.py`](../shared/audio_io.py) — чтение, запись и информация об аудиофайлах;
+- [`audio_io.py`](../shared/audio_io.py) — чтение (включая `duration=` без декодирования всего файла), запись с TPDF-дизерингом, проверка `NaN`/`inf` и информация об аудиофайлах;
 - [`spectral.py`](../shared/spectral.py) — Welch-усреднение спектра;
 - [`loudness.py`](../shared/loudness.py) — BS.1770 LUFS и EBU R 128 LRA;
 - [`logging_utils.py`](../shared/logging_utils.py) — настройка логирования;
@@ -45,6 +46,6 @@
 - [`test_gui_smoke.py`](../tests/test_gui_smoke.py) — сборка окна и вкладок в Windows CI;
 - [`test_separator.py`](../tests/test_separator.py) — защита от неподдерживаемого surround;
 - [`test_mcp_tools.py`](../tests/test_mcp_tools.py) — ограничения доступа, защита исходников, сквозная обработка и MCP-регистрация;
-- [`test_denoise_and_balance.py`](../tests/test_denoise_and_balance.py) — снижение шумового порога без потери сигнала, тональный баланс и дизеринг.
+- [`test_denoise_and_balance.py`](../tests/test_denoise_and_balance.py) — снижение шумового порога без потери сигнала, мягкость гейта, монотонность ползунка силы, тональный баланс и дизеринг.
 
-Временные тестовые файлы, логи, стемы и экспорты исключены через [`.gitignore`](../.gitignore).
+Всего 61 тест, один GUI-тест пропускается вне Windows. Временные тестовые файлы, логи, стемы и экспорты исключены через [`.gitignore`](../.gitignore).

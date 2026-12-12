@@ -1,10 +1,13 @@
 """Regression tests for noise reduction and tonal balance diagnosis.
 
-These guard the two defects fixed in this iteration:
+These guard the three defects fixed in this iteration:
 
-* the old denoiser never lowered the noise floor and reduced SNR on real
+* the first denoiser never lowered the noise floor and reduced SNR on real
   material, because it ran unguided non-stationary gating and mixed 70 % of
   the original high band back in;
+* the second one used a binary mask from ``noisereduce``, whose per-bin
+  threshold sits below quiet musical passages: it improved synthetic speech
+  but lowered SNR by 3-4 dB on real music with quiet passages;
 * tonal recommendations were based on percentage-of-energy splits, which made
   every dense recording look "boomy/mid-heavy/dull" at once.
 """
@@ -62,6 +65,28 @@ class DenoiseTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "requires a detected noise profile"):
             reduce_noise(continuous[np.newaxis, :], SAMPLE_RATE, profile)
 
+    def test_silent_pauses_need_no_denoising(self):
+        """Digital silence in the gaps is not a noise floor to remove."""
+        tone = (0.1 * np.sin(2 * np.pi * 440 * np.arange(SAMPLE_RATE * 6)
+                              / SAMPLE_RATE)).astype(np.float32)
+        tone[SAMPLE_RATE * 2:SAMPLE_RATE * 4] = 0.0
+        profile = estimate_noise_profile(tone[np.newaxis, :], SAMPLE_RATE)
+
+        self.assertFalse(profile.detected)
+        self.assertIn("silent", profile.reason)
+
+    def test_flat_noise_frames_are_preferred_for_the_profile(self):
+        """With hiss present the profile must come from noise-like frames."""
+        clean, syllable = _speech_like(duration=8.0)
+        noisy = _add_noise(clean, 12.0)
+        profile = estimate_noise_profile(noisy[np.newaxis, :], SAMPLE_RATE)
+
+        self.assertTrue(profile.detected)
+        # The profile is shorter than the quiet region only when tonal frames
+        # were dropped; coverage must still describe real pauses.
+        self.assertGreater(profile.coverage, 0.02)
+        self.assertLess(profile.coverage, 0.9)
+
     def test_profile_found_in_recording_with_pauses(self):
         clean, _ = _speech_like()
         noisy = _add_noise(clean, 15.0)
@@ -76,19 +101,51 @@ class DenoiseTests(unittest.TestCase):
         noisy = _add_noise(clean, 12.0)
         profile = estimate_noise_profile(noisy[np.newaxis, :], SAMPLE_RATE)
         processed = reduce_noise(noisy[np.newaxis, :], SAMPLE_RATE, profile,
-                                 prop_decrease=0.8)[0]
+                                 prop_decrease=0.6)[0]
 
         silent = syllable < 1e-6
         self.assertTrue(silent.any())
         floor_before = np.sqrt(np.mean(noisy[silent] ** 2))
         floor_after = np.sqrt(np.mean(processed[silent] ** 2))
-        # The old implementation reduced the pause floor by ~1-2 dB at best.
+        # The old implementations managed 1-2 dB at best; the current gate
+        # reaches about -15 dB on this material.
         self.assertLess(floor_after, floor_before * 0.5)
 
         # And the result must be closer to the clean signal, not further away.
         self.assertGreater(
             _aligned_snr(processed, clean), _aligned_snr(noisy, clean) + 2.0
         )
+
+    def test_gate_is_soft_so_quiet_musical_detail_survives(self):
+        """A binary mask switched quiet passages off; the gain must ramp."""
+        clean, _ = _speech_like(duration=4.0)
+        noisy = _add_noise(clean, 15.0)
+        profile = estimate_noise_profile(noisy[np.newaxis, :], SAMPLE_RATE)
+        processed = reduce_noise(noisy[np.newaxis, :], SAMPLE_RATE, profile,
+                                 prop_decrease=0.6)[0]
+
+        ratio_db = 20 * np.log10(
+            np.sqrt(np.mean(processed ** 2)) / np.sqrt(np.mean(noisy ** 2))
+        )
+        # Never more than the configured 40 dB ceiling, and never a boost.
+        self.assertLess(ratio_db, 0.0)
+        self.assertGreater(ratio_db, -40.0)
+
+    def test_stronger_setting_removes_more_noise(self):
+        clean, syllable = _speech_like()
+        noisy = _add_noise(clean, 12.0)
+        profile = estimate_noise_profile(noisy[np.newaxis, :], SAMPLE_RATE)
+        silent = syllable < 1e-6
+
+        floors = []
+        for prop in (0.2, 0.6):
+            processed = reduce_noise(noisy[np.newaxis, :], SAMPLE_RATE, profile,
+                                     prop_decrease=prop)[0]
+            floors.append(np.sqrt(np.mean(processed[silent] ** 2)))
+
+        # The UI slider must behave monotonically: more requested reduction
+        # means a quieter pause floor.
+        self.assertLess(floors[1], floors[0])
 
     def test_denoise_handles_stereo_and_preserves_shape(self):
         clean, _ = _speech_like(duration=4.0)

@@ -7,7 +7,6 @@ def run_system_check():
     modules = [
         "librosa",
         "matplotlib",
-        "noisereduce",
         "numpy",
         "pyloudnorm",
         "pedalboard",
