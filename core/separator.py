@@ -3,6 +3,7 @@ import time as _time
 
 import numpy as np
 import librosa
+from core.cancel import CancelToken, Cancelled
 from shared.audio_io import load_audio, write_audio
 
 class AIStemSeparator:
@@ -12,11 +13,27 @@ class AIStemSeparator:
         self.input_path = input_path
         self.output_folder = output_folder
 
-    def separate(self, model_name="htdemucs", log_cb=None):
+    def separate(self, model_name="htdemucs", log_cb=None, cancel=None):
+        """Separate ``input_path`` into stems.
+
+        ``cancel`` is an optional :class:`core.cancel.CancelToken`. It is
+        checked before the model loads, before inference and between stems, so
+        the user can stop a 15-minute CPU run. A cancelled run removes the
+        partially written folder rather than leaving half a result that looks
+        complete.
+        """
+        token = cancel or CancelToken()
+
         def log(msg):
             if log_cb:
                 log_cb(msg)
 
+        def checkpoint(where):
+            if token.cancelled:
+                log(f"⏹ Отмена ({where})")
+                raise Cancelled(token.reason)
+
+        checkpoint("перед загрузкой модели")
         log("Импорт torch и demucs…")
         try:
             import torch
@@ -41,6 +58,7 @@ class AIStemSeparator:
         log(f"  ✓ Модель: {len(source_names)} стемов: {source_names}")
         log(f"  Частота: {target_sr} Hz, каналов: {audio_channels}")
 
+        checkpoint("после загрузки модели")
         log(f"Загрузка аудио: {os.path.basename(self.input_path)}")
         audio, sr = load_audio(self.input_path, sr=None, mono=False)
         if audio.ndim == 1:
@@ -80,6 +98,7 @@ class AIStemSeparator:
             log(f"  Обработка: ≈{n_chunks} окон инференса "
                 f"(сегмент {segment} сэмплов, перекрытие {overlap:.0%})")
 
+        checkpoint("перед разделением")
         log("═" * 50)
         log("🔄 РАЗДЕЛЕНИЕ НАЧАТО…")
         log("   Это самый долгий этап ☕")
@@ -97,19 +116,43 @@ class AIStemSeparator:
         if sources.dim() == 4:
             sources = sources[0]
 
+        # Cancelling after the expensive inference but before anything is
+        # written costs nothing and is what a user pressing "Стоп" expects.
+        checkpoint("после разделения")
+
         original_name = os.path.splitext(os.path.basename(self.input_path))[0]
         output_dir = os.path.join(self.output_folder, model_name, original_name)
         os.makedirs(output_dir, exist_ok=True)
 
         log(f"Сохранение {len(source_names)} стемов…")
-        for i, name in enumerate(source_names):
-            stem = sources[i].cpu().numpy().T
-            mx = np.max(np.abs(stem))
-            if mx > 1.0:
-                stem = stem / mx * 0.95
-            out_path = os.path.join(output_dir, f"{name}.wav")
-            write_audio(out_path, stem.astype(np.float32), target_sr, subtype="PCM_16")
-            log(f"  ✓ {name}.wav  ({stem.shape[0] / target_sr:.1f} сек)")
+        written = []
+        try:
+            for i, name in enumerate(source_names):
+                checkpoint(f"сохранение {name}")
+                stem = sources[i].cpu().numpy().T
+                mx = np.max(np.abs(stem))
+                if mx > 1.0:
+                    stem = stem / mx * 0.95
+                out_path = os.path.join(output_dir, f"{name}.wav")
+                write_audio(out_path, stem.astype(np.float32), target_sr,
+                            subtype="PCM_16")
+                written.append(out_path)
+                log(f"  ✓ {name}.wav  ({stem.shape[0] / target_sr:.1f} сек)")
+        except Cancelled:
+            # A half-written folder looks like a finished result and would be
+            # picked up by the mixer. Remove what this run created, and the
+            # folder itself when it is now empty.
+            for path in written:
+                try:
+                    os.remove(path)
+                except OSError:
+                    pass
+            try:
+                os.rmdir(output_dir)
+            except OSError:
+                pass
+            log("⏹ Отменено: недописанные стемы удалены")
+            raise
 
         log("═" * 50)
         log(f"✅ ГОТОВО!  Папка: {output_dir}")
