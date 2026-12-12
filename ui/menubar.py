@@ -186,6 +186,8 @@ def build_menubar(root, actions: Dict[str, Callable[[], None]],
     service_menu.add_separator()
     service_menu.add_command(label="Карта уверенности (что доказано шумом)",
                              command=actions.get("confidence_map"))
+    service_menu.add_command(label="Измерить комнату и убрать эхо…",
+                             command=actions.get("room"))
     menubar.add_cascade(label="Сервис", menu=service_menu)
 
     help_menu = tk.Menu(menubar, tearoff=0)
