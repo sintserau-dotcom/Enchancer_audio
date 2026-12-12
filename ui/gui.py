@@ -1,5 +1,6 @@
 import os
 import queue
+import sys
 import subprocess
 import tempfile
 import threading
@@ -31,7 +32,11 @@ except Exception:
 
 from ui.theme import Theme
 from ui.tooltip import ToolTip
+from ui.menubar import build_menubar, bind_shortcuts, shortcut_text
 
+from app.presets import get_preset, preset_names
+from app.settings import (DEFAULTS, MAX_RECENT_FILES, SettingsStore,
+                          default_settings_path, sanitize as sanitize_settings)
 from core.analyzer import TrackAnalyzer
 from core.auto_master import auto_master
 from core.restorer import AudioRestorer
@@ -75,6 +80,10 @@ def audio_filetypes():
     return [("Audio", " ".join(patterns)), ("All files", "*.*")]
 
 class AudioEnhancerGUI:
+    def _stored(self, key):
+        """Return the saved value for ``key``, or its factory default."""
+        return self._settings.get(key, DEFAULTS.get(key))
+
     def _fit_window(self):
         """Size the window to the screen instead of a fixed 1200x920.
 
@@ -99,38 +108,43 @@ class AudioEnhancerGUI:
         self.root.title("🎵 Audio Restorer + AI")
         self._fit_window()
         Theme.apply(root)
+
+        # Settings are read before any widget exists so every variable can be
+        # created with the stored value instead of being corrected afterwards.
+        self._settings_store = SettingsStore()
+        self._settings = self._settings_store.load()
         self.root.grid_rowconfigure(0, weight=1)
         self.root.grid_columnconfigure(0, weight=1)
 
         # ── Пути ──
-        self.input_path = tk.StringVar()
-        self.output_path = tk.StringVar()
+        self.input_path = tk.StringVar(value=self._stored("last_input"))
+        self.output_path = tk.StringVar(value=self._stored("last_output"))
         self.auto_master_input = tk.StringVar()
         self.auto_master_output = tk.StringVar()
-        self.auto_master_target_lufs = tk.DoubleVar(value=-14.0)
-        self.auto_master_true_peak = tk.DoubleVar(value=-1.0)
+        self.auto_master_target_lufs = tk.DoubleVar(value=self._stored("auto_master_target_lufs"))
+        self.auto_master_true_peak = tk.DoubleVar(value=self._stored("auto_master_true_peak"))
         self.ai_input_path = tk.StringVar()
-        self.ai_output_folder = tk.StringVar(value="./separated")
-        self.ai_model_var = tk.StringVar(value="htdemucs")
+        self.ai_output_folder = tk.StringVar(value=self._stored("ai_output_folder"))
+        self.ai_model_var = tk.StringVar(value=self._stored("ai_model"))
 
         # ── Восстановление ──
-        self.noise_reduction = tk.BooleanVar(value=False)
-        self.noise_prop = tk.DoubleVar(value=0.6)
-        self.gate_enabled = tk.BooleanVar(value=False)
-        self.gate_threshold = tk.DoubleVar(value=-60)
-        self.gate_ratio = tk.DoubleVar(value=2)
-        self.deesser = tk.BooleanVar(value=False)
+        self.noise_reduction = tk.BooleanVar(value=self._stored("noise_reduction"))
+        self.noise_prop = tk.DoubleVar(value=self._stored("noise_prop"))
+        self.gate_enabled = tk.BooleanVar(value=self._stored("gate_enabled"))
+        self.gate_threshold = tk.DoubleVar(value=self._stored("gate_threshold"))
+        self.gate_ratio = tk.DoubleVar(value=self._stored("gate_ratio"))
+        self.deesser = tk.BooleanVar(value=self._stored("deesser"))
 
         # ── Улучшение ──
-        self.eq_bass_gain = tk.DoubleVar(value=0.0)
-        self.eq_mid_gain = tk.DoubleVar(value=0.0)
-        self.eq_high_gain = tk.DoubleVar(value=0.0)
-        self.compressor_threshold = tk.DoubleVar(value=-18)
-        self.compressor_ratio = tk.DoubleVar(value=3)
-        self.output_gain_db = tk.DoubleVar(value=0.0)
-        self.reverb_wet = tk.DoubleVar(value=0.0)
-        self.reverb_room_size = tk.DoubleVar(value=0.3)
-        self.limiter_threshold = tk.DoubleVar(value=-0.5)
+        self.eq_bass_gain = tk.DoubleVar(value=self._stored("eq_bass_gain"))
+        self.eq_mid_gain = tk.DoubleVar(value=self._stored("eq_mid_gain"))
+        self.eq_high_gain = tk.DoubleVar(value=self._stored("eq_high_gain"))
+        self.compressor_threshold = tk.DoubleVar(value=self._stored("compressor_threshold"))
+        self.compressor_ratio = tk.DoubleVar(value=self._stored("compressor_ratio"))
+        self.output_gain_db = tk.DoubleVar(value=self._stored("output_gain_db"))
+        self.reverb_wet = tk.DoubleVar(value=self._stored("reverb_wet"))
+        self.reverb_room_size = tk.DoubleVar(value=self._stored("reverb_room_size"))
+        self.limiter_threshold = tk.DoubleVar(value=self._stored("limiter_threshold"))
 
         # ── Микшер ──
         self.stem_paths = {}
@@ -138,23 +152,23 @@ class AudioEnhancerGUI:
         for stem in ['vocals', 'drums', 'bass', 'other', 'guitar', 'piano']:
             self.stem_paths[stem] = tk.StringVar()
             self.stem_volumes[stem] = tk.DoubleVar(value=1.0)
-        self.mix_output_path = tk.StringVar()
+        self.mix_output_path = tk.StringVar(value=self._stored("mix_output_path"))
 
         # ── Антидетект ──
         self.ad_input = tk.StringVar()
         self.ad_output = tk.StringVar()
-        self.ad_resample = tk.BooleanVar(value=True)
-        self.ad_micro_pitch = tk.BooleanVar(value=True)
-        self.ad_pitch_cents = tk.DoubleVar(value=5)
-        self.ad_micro_tempo = tk.BooleanVar(value=False)
-        self.ad_tempo_factor = tk.DoubleVar(value=0.998)
-        self.ad_analog = tk.BooleanVar(value=True)
-        self.ad_warmth = tk.DoubleVar(value=0.3)
-        self.ad_room = tk.BooleanVar(value=True)
-        self.ad_room_level = tk.DoubleVar(value=-55)
-        self.ad_stereo = tk.BooleanVar(value=True)
-        self.ad_vinyl = tk.BooleanVar(value=False)
-        self.ad_dither = tk.BooleanVar(value=True)
+        self.ad_resample = tk.BooleanVar(value=self._stored("ad_resample"))
+        self.ad_micro_pitch = tk.BooleanVar(value=self._stored("ad_micro_pitch"))
+        self.ad_pitch_cents = tk.DoubleVar(value=self._stored("ad_pitch_cents"))
+        self.ad_micro_tempo = tk.BooleanVar(value=self._stored("ad_micro_tempo"))
+        self.ad_tempo_factor = tk.DoubleVar(value=self._stored("ad_tempo_factor"))
+        self.ad_analog = tk.BooleanVar(value=self._stored("ad_analog"))
+        self.ad_warmth = tk.DoubleVar(value=self._stored("ad_warmth"))
+        self.ad_room = tk.BooleanVar(value=self._stored("ad_room"))
+        self.ad_room_level = tk.DoubleVar(value=self._stored("ad_room_level"))
+        self.ad_stereo = tk.BooleanVar(value=self._stored("ad_stereo"))
+        self.ad_vinyl = tk.BooleanVar(value=self._stored("ad_vinyl"))
+        self.ad_dither = tk.BooleanVar(value=self._stored("ad_dither"))
 
         # ── Анализ ──
         self.analyze_path = tk.StringVar()
@@ -174,6 +188,7 @@ class AudioEnhancerGUI:
         self._playback_generation = 0
 
         # ── Realtime EQ ──
+        self.progress_labels = {}
         self._rteq = RealtimeEQ()
         self._rteq_playing = False
         self._rteq_play_id = 0
@@ -194,8 +209,34 @@ class AudioEnhancerGUI:
 
         # ══ СТРОИТЬ UI ТОЛЬКО ПОСЛЕ ВСЕХ ПЕРЕМЕННЫХ ══
         self._build_ui()
+        self._rebuild_menubar()
+        self._install_shortcuts()
+        # Restore the tab the user was on, so a restart continues the workflow.
+        try:
+            saved_tab = int(self._settings.get("active_tab", 0))
+            if 0 <= saved_tab < len(self.notebook.tabs()):
+                self.notebook.select(saved_tab)
+        except Exception:
+            pass
+        if self._settings_store.error:
+            self._status(self._settings_store.error, Theme.WARN)
         self.root.protocol("WM_DELETE_WINDOW", self._on_close)
         self.root.after(20, self._process_ui_queue)
+
+    def _install_shortcuts(self):
+        """Bind keyboard accelerators listed in ``ui.menubar.SHORTCUTS``."""
+        commands = {
+            "<Control-o>": self._pick_input,
+            "<Control-s>": self._save_current_tab,
+            "<Control-Return>": self._run_current_tab,
+            "<Control-z>": self._reset_current_tab,
+            "<Control-comma>": lambda: self._open_folder(
+                default_settings_path().parent, "настроек"),
+            "<Control-q>": self._on_close,
+            "<F1>": self._show_shortcuts,
+            "<F5>": self._refresh_system_check,
+        }
+        self._installed_shortcuts = bind_shortcuts(self.root, commands)
 
     # ── Утилиты ────────────────────────────────
     def _ui(self, fn, *a, **kw):
@@ -225,18 +266,298 @@ class AudioEnhancerGUI:
         except tk.TclError:
             self._closing = True
 
+    # ── Пресеты ───────────────────────────────
+    def _build_preset_picker(self, parent, kind, var_map, title=None,
+                             layout="pack"):
+        """Build a preset chooser and place it in ``parent``.
+
+        Tk forbids mixing geometry managers inside one container: the
+        restoration tab packs its children, the enhancement tab grids them. A
+        preset block that always called ``pack`` therefore crashed the whole
+        window on the enhancement tab with "cannot use geometry manager pack
+        inside ... which already has slaves managed by grid". ``layout`` states
+        which manager the caller's container already uses.
+        """
+        title = title or "  ✨  Пресеты  "
+        frame = ttk.LabelFrame(parent, text=title, padding=8)
+        if layout == "pack":
+            frame.pack(fill=tk.X, pady=6)
+        frame.columnconfigure(1, weight=1)
+
+        names = [name for name, _ in preset_names(kind)]
+        choice = tk.StringVar(value=names[0] if names else "")
+        description = ttk.Label(frame, text="", style="Hint.TLabel",
+                                wraplength=640, justify=tk.LEFT)
+        combo = ttk.Combobox(frame, textvariable=choice, values=names,
+                             state="readonly", width=28)
+        combo.grid(row=0, column=0, sticky=tk.W, padx=(0, 8))
+
+        def apply_selected(_event=None):
+            name = choice.get()
+            try:
+                settings = get_preset(kind, name)
+            except KeyError:
+                self._status("Пресет не найден", Theme.DANGER)
+                return
+            for key, value in settings.items():
+                variable = var_map.get(key)
+                if variable is not None:
+                    variable.set(value)
+            self._status(f"Пресет «{name}» применён", Theme.SUCCESS)
+
+        def describe(_event=None):
+            try:
+                text = dict(preset_names(kind))[choice.get()]
+            except KeyError:
+                text = ""
+            description.config(text=text)
+
+        ttk.Button(frame, text="Применить", width=12,
+                   command=apply_selected).grid(row=0, column=1, sticky=tk.W)
+        description.grid(row=1, column=0, columnspan=2, sticky=tk.W, pady=(6, 0))
+        combo.bind("<<ComboboxSelected>>", describe)
+        describe()
+        return frame
+
+    def _preset_vars(self, kind):
+        """Return the variable map for ``kind`` ("restore"/"enhance")."""
+        if kind == "restore":
+            return {
+                "noise_reduction": self.noise_reduction,
+                "noise_prop": self.noise_prop,
+                "gate_enabled": self.gate_enabled,
+                "gate_threshold": self.gate_threshold,
+                "gate_ratio": self.gate_ratio,
+                "deesser": self.deesser,
+            }
+        return {
+            "eq_bass_gain": self.eq_bass_gain,
+            "eq_mid_gain": self.eq_mid_gain,
+            "eq_high_gain": self.eq_high_gain,
+            "compressor_threshold": self.compressor_threshold,
+            "compressor_ratio": self.compressor_ratio,
+            "output_gain_db": self.output_gain_db,
+            "reverb_wet": self.reverb_wet,
+            "reverb_room_size": self.reverb_room_size,
+            "limiter_threshold": self.limiter_threshold,
+        }
+
+    # ── Настройки ─────────────────────────────
+    def _collect_settings(self):
+        """Snapshot everything worth keeping between runs."""
+        snapshot = dict(self._settings)
+        for key, var in (
+            ("noise_reduction", self.noise_reduction),
+            ("noise_prop", self.noise_prop),
+            ("gate_enabled", self.gate_enabled),
+            ("gate_threshold", self.gate_threshold),
+            ("gate_ratio", self.gate_ratio),
+            ("deesser", self.deesser),
+            ("eq_bass_gain", self.eq_bass_gain),
+            ("eq_mid_gain", self.eq_mid_gain),
+            ("eq_high_gain", self.eq_high_gain),
+            ("compressor_threshold", self.compressor_threshold),
+            ("compressor_ratio", self.compressor_ratio),
+            ("output_gain_db", self.output_gain_db),
+            ("reverb_wet", self.reverb_wet),
+            ("reverb_room_size", self.reverb_room_size),
+            ("limiter_threshold", self.limiter_threshold),
+            ("auto_master_target_lufs", self.auto_master_target_lufs),
+            ("auto_master_true_peak", self.auto_master_true_peak),
+            ("ai_model", self.ai_model_var),
+            ("ai_output_folder", self.ai_output_folder),
+            ("ad_resample", self.ad_resample),
+            ("ad_micro_pitch", self.ad_micro_pitch),
+            ("ad_pitch_cents", self.ad_pitch_cents),
+            ("ad_micro_tempo", self.ad_micro_tempo),
+            ("ad_tempo_factor", self.ad_tempo_factor),
+            ("ad_analog", self.ad_analog),
+            ("ad_warmth", self.ad_warmth),
+            ("ad_room", self.ad_room),
+            ("ad_room_level", self.ad_room_level),
+            ("ad_stereo", self.ad_stereo),
+            ("ad_vinyl", self.ad_vinyl),
+            ("ad_dither", self.ad_dither),
+            ("last_input", self.input_path),
+            ("last_output", self.output_path),
+            ("mix_output_path", self.mix_output_path),
+        ):
+            try:
+                snapshot[key] = var.get()
+            except Exception:
+                # A variable destroyed during shutdown must not lose the rest.
+                continue
+        try:
+            snapshot["stem_volumes"] = {
+                name: var.get() for name, var in self.stem_volumes.items()
+            }
+        except Exception:
+            pass
+        try:
+            snapshot["active_tab"] = self.notebook.index(self.notebook.select())
+        except Exception:
+            pass
+        return snapshot
+
+    def _save_settings(self):
+        """Persist the current state; report a failure without blocking exit."""
+        self._settings = self._collect_settings()
+        if not self._settings_store.save(self._settings):
+            LOGGER.warning("Settings not saved: %s", self._settings_store.error)
+
+    def _remember_recent(self, path):
+        """Move ``path`` to the front of the recent list and rebuild the menu."""
+        if not path:
+            return
+        self._settings = self._settings_store.push_recent(self._settings, path)
+        self._settings["recent_files"] = self._settings["recent_files"][
+            :MAX_RECENT_FILES]
+        self._rebuild_menubar()
+
+    # ── Меню и горячие клавиши ────────────────
+    def _rebuild_menubar(self):
+        """(Re)build the menu so the "Недавние" list reflects the last file."""
+        self._menubar = build_menubar(
+            self.root, self._menu_actions(),
+            recent_files=self._settings.get("recent_files", []),
+            on_open_recent=self._open_recent,
+        )
+
+    def _menu_actions(self):
+        return {
+            "open": self._pick_input,
+            "run": self._run_current_tab,
+            "save": self._save_current_tab,
+            "reset": self._reset_current_tab,
+            "clear_recent": self._clear_recent,
+            "system_check": self._refresh_system_check,
+            "open_config": lambda: self._open_folder(
+                default_settings_path().parent, "настроек"),
+            "open_logs": lambda: self._open_folder(
+                os.path.join(os.path.dirname(os.path.dirname(
+                    os.path.abspath(__file__))), "logs"), "логов"),
+            "shortcuts": self._show_shortcuts,
+            "about": self._show_about,
+            "quit": self._on_close,
+        }
+
+    def _open_folder(self, path, what):
+        """Open a folder in the file manager; explain when it fails."""
+        try:
+            os.makedirs(path, exist_ok=True)
+        except OSError as exc:
+            messagebox.showerror("Папка недоступна",
+                                 f"Не удалось создать папку {what}:\n{exc}")
+            return
+        try:
+            if os.name == "nt":
+                os.startfile(path)  # noqa: S606 - the path is built in-app
+            elif sys.platform == "darwin":
+                subprocess.Popen(["open", path])
+            else:
+                subprocess.Popen(["xdg-open", path])
+        except Exception as exc:
+            # Headless Linux, missing xdg-open, restricted shell: show the
+            # path instead of failing silently.
+            messagebox.showinfo(
+                f"Папка {what}", f"{path}\n\nОткрыть автоматически не "
+                f"удалось ({exc}). Путь скопирован выше.")
+
+    def _show_shortcuts(self):
+        messagebox.showinfo(
+            "Горячие клавиши",
+            "Работают в любом месте окна:\n\n" + shortcut_text())
+
+    def _show_about(self):
+        messagebox.showinfo(
+            "О программе",
+            "Audio Restorer + AI\n\n"
+            "Восстановление, улучшение, автомастеринг, анализ и разделение "
+            "на стемы.\n\n"
+            f"Настройки: {default_settings_path()}\n"
+            "Логи: logs/app.log рядом с программой")
+
+    def _open_recent(self, path):
+        """Load a file from the "Недавние" menu."""
+        if not path or not os.path.exists(path):
+            messagebox.showwarning("Файл не найден",
+                                   f"Файл больше не существует:\n{path}")
+            self._settings = sanitize_settings(self._settings)
+            self._rebuild_menubar()
+            return
+        self.input_path.set(path)
+        self.output_path.set(os.path.splitext(path)[0] + "_restored.wav")
+        self.notebook.select(0)
+        self._status(f"Выбран: {os.path.basename(path)}", Theme.ACCENT)
+
+    def _clear_recent(self):
+        self._settings["recent_files"] = []
+        self._rebuild_menubar()
+        self._status("Список недавних файлов очищен", Theme.FG_DIM)
+
+    # ── Действия из меню и хоткеев ────────────
+    def _current_tab_index(self):
+        try:
+            return self.notebook.index(self.notebook.select())
+        except Exception:
+            return 0
+
+    def _run_current_tab(self):
+        """Start processing for whichever tab is open."""
+        handlers = {
+            0: self._do_restore,
+            1: self._do_enhance,
+            2: self._do_auto_master,
+            4: self._do_ai,
+            5: self._save_mix,
+        }
+        handler = handlers.get(self._current_tab_index())
+        if handler is None:
+            self._status("На этой вкладке нет действия «Запустить»", Theme.WARN)
+            return
+        handler()
+
+    def _save_current_tab(self):
+        handlers = {0: self._do_restore, 1: self._do_enhance,
+                    2: self._do_auto_master, 5: self._save_mix}
+        handler = handlers.get(self._current_tab_index())
+        if handler is None:
+            self._status("Эта вкладка не сохраняет файл", Theme.WARN)
+            return
+        handler()
+
+    def _reset_current_tab(self):
+        index = self._current_tab_index()
+        if index == 1:
+            self._reset_enhance()
+        elif index == 0:
+            self._reset_restore()
+        else:
+            self._status("Сброс доступен на вкладках обработки", Theme.WARN)
+
     def _on_close(self):
         self._closing = True
         self._invalidate_playback()
-        if PLAYER == "pygame":
-            with self._playback_lock:
-                try:
-                    pygame.mixer.music.stop()
-                    pygame.quit()
-                except Exception:
-                    pass
         self._rteq.cleanup()
-        self.root.destroy()
+        # Save last, so a slow shutdown still stores what the user set.
+        try:
+            self._save_settings()
+        except Exception:
+            LOGGER.exception("Saving settings failed")
+        # pygame.quit() tears down the mixer module globally: a second window in
+        # the same process (tests, or a restart without a fresh interpreter)
+        # would then fail to play anything. Stop the playback instead and leave
+        # the module usable.
+        if pygame is not None:
+            try:
+                pygame.mixer.music.stop()
+            except Exception:
+                LOGGER.debug("Stopping playback on close failed", exc_info=True)
+        try:
+            self.root.destroy()
+        except tk.TclError:
+            # Already destroyed (double close from a menu and the window button).
+            pass
 
     def _status(self, msg, color=Theme.FG_DIM):
         self._ui(self.status_bar.config, text=f"  {msg}", foreground=color)
@@ -318,6 +639,50 @@ class AudioEnhancerGUI:
         bar.stop()
         bar.pack_forget()
 
+    # ── Прогресс с процентами и отменой ───────
+    def _start_progress(self, bar):
+        """Switch ``bar`` to determinate mode and show a percentage label."""
+        def update():
+            try:
+                bar.stop()
+                bar.config(mode="determinate", maximum=100, value=0)
+                bar.pack(fill=tk.X, pady=4)
+                label = self.progress_labels.get(bar)
+                if label is not None:
+                    label.config(text="0%")
+                    label.pack(fill=tk.X)
+            except Exception:
+                LOGGER.debug("Progress bar setup failed", exc_info=True)
+        self._ui(update)
+
+    def _update_progress(self, bar, percent, message=None):
+        """Update bar and label from a worker thread via the UI queue."""
+        def update():
+            try:
+                bar.config(value=percent)
+                label = self.progress_labels.get(bar)
+                if label is not None:
+                    text = f"{percent}%"
+                    if message:
+                        text += f" · {message}"
+                    label.config(text=text)
+            except Exception:
+                LOGGER.debug("Progress update failed", exc_info=True)
+        self._ui(update)
+
+    def _finish_progress(self, bar):
+        def update():
+            try:
+                bar.stop()
+                bar.config(mode="indeterminate", value=0)
+                bar.pack_forget()
+                label = self.progress_labels.get(bar)
+                if label is not None:
+                    label.pack_forget()
+            except Exception:
+                LOGGER.debug("Progress teardown failed", exc_info=True)
+        self._ui(update)
+
     def _browse(self, var):
         f = filedialog.askopenfilename(filetypes=audio_filetypes())
         if f:
@@ -375,6 +740,8 @@ class AudioEnhancerGUI:
         # Файлы
         self._build_file_picker(c)
 
+        self._build_preset_picker(c, "restore", self._preset_vars("restore"))
+
         # Параметры
         pf = ttk.LabelFrame(c, text="  ⚙  Параметры обработки  ", padding=10)
         pf.pack(fill=tk.X, pady=8)
@@ -418,6 +785,8 @@ class AudioEnhancerGUI:
         self.restore_btn.pack()
         ToolTip(self.restore_btn, "Применить шумоподавление, Gate, деэссер\nи сохранить результат")
         self.restore_pb = ttk.Progressbar(c, mode="indeterminate")
+        self.progress_labels[self.restore_pb] = ttk.Label(c, text="",
+                                                          style="Hint.TLabel")
 
     def _slider_row(self, parent, row, label, var, lo, hi, tooltip=""):
         lbl = ttk.Label(parent, text=label, width=14)
@@ -521,6 +890,13 @@ class AudioEnhancerGUI:
             for lbl, var, lo, hi, tip in sliders:
                 self._eq_slider(gf, lbl, var, lo, hi, tip)
 
+        # The enhancement tab manages children with grid, so the preset block
+        # must be added the same way.
+        self._build_preset_picker(
+            main, "enhance", self._preset_vars("enhance"),
+            layout="grid").grid(row=1, column=0, columnspan=2,
+                                sticky="ew", pady=(8, 0))
+
         # ── Правая часть — Live Preview ──
         right = ttk.LabelFrame(main, text="  🔊  Live Preview  ", padding=10)
         right.grid(row=0, column=1, sticky="nsew")
@@ -579,6 +955,8 @@ class AudioEnhancerGUI:
                 "Применить настройки EQ и сохранить в файл, указанный в поле "
                 "«Выход» выше")
         self.enhance_pb = ttk.Progressbar(c, mode="indeterminate")
+        self.progress_labels[self.enhance_pb] = ttk.Label(c, text="",
+                                                          style="Hint.TLabel")
 
         self._tick_rteq()
 
@@ -857,6 +1235,19 @@ class AudioEnhancerGUI:
                          (self.limiter_threshold, -0.5)]:
             var.set(val)
         self._status("Настройки сброшены", Theme.FG_DIM)
+
+    def _reset_restore(self):
+        """Return the restoration tab to factory values (Ctrl+Z)."""
+        for var, key in [
+            (self.noise_reduction, "noise_reduction"),
+            (self.noise_prop, "noise_prop"),
+            (self.gate_enabled, "gate_enabled"),
+            (self.gate_threshold, "gate_threshold"),
+            (self.gate_ratio, "gate_ratio"),
+            (self.deesser, "deesser"),
+        ]:
+            var.set(DEFAULTS[key])
+        self._status("Восстановление: настройки сброшены", Theme.FG_DIM)
 
     def _get_eq_settings(self):
         # The preview has to render the same chain as the export, so the
@@ -1955,10 +2346,13 @@ class AudioEnhancerGUI:
     def _t_restore(self, inp, out, settings):
         try:
             self._ui(self.restore_btn.config, state=tk.DISABLED)
-            self._ui(self._show_pb, self.restore_pb)
+            self._ui(self._start_progress, self.restore_pb)
             self._status("Восстановление…", Theme.ACCENT)
             restorer = AudioRestorer(inp, out)
-            restorer.process(settings, output_subtype="PCM_24")
+            restorer.process(
+                settings, output_subtype="PCM_24",
+                progress=lambda percent, msg=None: self._update_progress(
+                    self.restore_pb, percent, msg))
             report = restorer.noise_report or {}
             if settings.get("noise_reduction") and not report.get("applied"):
                 reason = report.get("reason") or "нет подходящего участка тишины"
@@ -1986,7 +2380,7 @@ class AudioEnhancerGUI:
             self._ui(messagebox.showerror, "Ошибка", str(e))
         finally:
             self._end_task("restore")
-            self._ui(self._hide_pb, self.restore_pb)
+            self._ui(self._finish_progress, self.restore_pb)
             self._ui(self.restore_btn.config, state=tk.NORMAL)
 
     def _do_enhance(self):

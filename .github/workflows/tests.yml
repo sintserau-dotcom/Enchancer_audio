@@ -19,10 +19,41 @@ jobs:
       - name: Install test dependencies
         run: python -m pip install -r requirements-test.txt
       - name: Compile Python sources
-        run: python -m compileall -q core shared ui tests main.py mcp_server.py system_check.py
+        run: python -m compileall -q app core shared ui tests main.py mcp_server.py system_check.py
       - name: Check for undefined names and syntax errors
         run: |
           python -m pip install --quiet ruff
           python -m ruff check . --select F,E9
       - name: Run smoke and unit tests
-        run: python -m unittest discover -s tests -v
+        # Tee the output so a failure leaves a downloadable report even when the
+        # job log is unavailable from the agent sandbox. Each module is run
+        # separately so a failure names the file in the step summary.
+        shell: bash
+        run: |
+          status=0
+          : > test-output.log
+          for module in tests/test_*.py; do
+            name=$(basename "$module" .py)
+            echo "=== $name ===" | tee -a test-output.log
+            python -m unittest "tests.$name" -v >> test-output.log 2>&1 || {
+              status=1
+              echo "FAILED: $name" | tee -a test-output.log
+            }
+          done
+          # ``::error::`` becomes an annotation, which the API exposes even when
+          # the job log itself cannot be downloaded.
+          if [ "$status" -ne 0 ]; then
+            summary=$(grep -A18 -E "^(FAILED:|(FAIL|ERROR):)" test-output.log | head -26 | tr "\n" " " | tr -s " ")
+            echo "::error::Tests failed: ${summary:-see test-output.log}"
+          fi
+          tail -40 test-output.log
+          exit $status
+      - name: Upload test report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-report
+          path: |
+            test-output.log
+            logs/
+          if-no-files-found: ignore

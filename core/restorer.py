@@ -1,3 +1,5 @@
+import logging
+
 import numpy as np
 from pedalboard import (
     Compressor,
@@ -12,6 +14,8 @@ from pedalboard import (
 from core.denoise import estimate_noise_profile, reduce_noise
 from core.limiter import peak_limit
 from shared.audio_io import load_audio, write_audio
+
+LOGGER = logging.getLogger(__name__)
 
 
 class AudioRestorer:
@@ -94,11 +98,29 @@ class AudioRestorer:
             dither=subtype.startswith("PCM_"),
         )
 
-    def process(self, settings, output_subtype="PCM_16"):
+    def process(self, settings, output_subtype="PCM_16", progress=None):
+        """Run the chain and save the result.
+
+        ``progress`` is an optional callable taking ``(percent, message)``.
+        Restoration is slow (noise profiling, then the pedalboard over the whole
+        file), and an indeterminate bar leaves the user unsure whether anything
+        is happening, so the stages report real numbers.
+        """
+        def report(percent, message):
+            if progress is not None:
+                try:
+                    progress(int(percent), message)
+                except Exception:
+                    # A broken progress callback must never break the audio.
+                    LOGGER.debug("Progress callback failed", exc_info=True)
+
         board = Pedalboard([])
 
+        report(5, "Загрузка аудио")
         if settings.get("noise_reduction", False):
+            report(15, "Поиск участков тишины")
             self.reduce_noise(prop_decrease=settings.get("noise_prop", 0.4))
+            report(50, "Шумоподавление готово")
 
         gt = settings.get("gate_threshold", -80)
         if settings.get("gate_enabled", False):
@@ -138,6 +160,7 @@ class AudioRestorer:
                 room_size=settings.get("reverb_room_size", 0.3),
                 wet_level=rw, dry_level=1.0 - rw))
 
+        report(60, "Эквалайзер, компрессор и эффекты")
         self.apply_pedalboard(board)
 
         # pedalboard's Limiter normalised everything up to its threshold, so
@@ -145,9 +168,12 @@ class AudioRestorer:
         # threshold keeps unity gain and only peaks are turned down.
         lt = settings.get("limiter_threshold", -0.5)
         if lt < 0:
+            report(85, "Ограничение пиков")
             self._limit_without_makeup(lt)
 
+        report(95, "Сохранение файла")
         self.save(subtype=output_subtype)
+        report(100, "Готово")
 
 
 # ─────────────────────────────────────────────
