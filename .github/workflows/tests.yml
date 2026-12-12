@@ -26,9 +26,22 @@ jobs:
           python -m ruff check . --select F,E9
       - name: Run smoke and unit tests
         # Tee the output so a failure leaves a downloadable report even when the
-        # job log is unavailable from the agent sandbox.
+        # job log is unavailable from the agent sandbox. Each module is run
+        # separately so a failure names the file in the step summary.
         shell: bash
-        run: python -m unittest discover -s tests -v 2>&1 | tee test-output.log
+        run: |
+          status=0
+          : > test-output.log
+          for module in tests/test_*.py; do
+            name=$(basename "$module" .py)
+            echo "=== $name ===" | tee -a test-output.log
+            python -m unittest "tests.$name" -v >> test-output.log 2>&1 || {
+              status=1
+              echo "FAILED: $name" | tee -a test-output.log
+            }
+          done
+          grep -E "^FAILED:" test-output.log || echo "all modules passed"
+          exit $status
       - name: Upload test report
         if: always()
         uses: actions/upload-artifact@v4

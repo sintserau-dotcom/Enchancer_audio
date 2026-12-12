@@ -54,10 +54,17 @@ class GuiSmokeTests(unittest.TestCase):
             app._process_ui_queue()
             self.assertEqual(received, ["queued update"])
         finally:
-            if app is not None:
-                app._on_close()
-            else:
-                root.destroy()
+            # Closing must never mask the real result of the test: on Windows a
+            # window can already be gone when the menu "Выход" and the window
+            # button both fire, and the teardown would then raise over a passing
+            # assertion.
+            try:
+                if app is not None:
+                    app._on_close()
+                else:
+                    root.destroy()
+            except tk.TclError:
+                pass
 
 
 if __name__ == "__main__":
