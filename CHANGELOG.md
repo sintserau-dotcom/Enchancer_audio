@@ -2,7 +2,7 @@
 
 ## v0.8.0
 
-Не выпущено; ветка `arena/b617df86-enchancer-audio`. Заметки описывают изменения относительно v0.7.0.
+Выпущено 2026-12-12: <https://github.com/sintserau-dotcom/Enchancer_audio/releases/tag/v0.8.0>. Заметки описывают изменения относительно v0.7.0.
 
 ### Добавлено
 
