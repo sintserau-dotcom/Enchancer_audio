@@ -42,6 +42,7 @@ from core.analyzer import TrackAnalyzer
 from core.cancel import CancelToken, Cancelled
 from core.confidence import (analyse_confidence, CELL_NOISE, CELL_SIGNAL,
                              CELL_UNCERTAIN)
+from core.noise_estimate import estimate_noise_two_ways
 from core.room import measure_room, reduce_reverb
 from core.auto_master import auto_master
 from core.restorer import AudioRestorer
@@ -468,6 +469,7 @@ class AudioEnhancerGUI:
             "reset_zoom": self._reset_plot_zoom,
             "confidence_map": self._show_confidence_map,
             "room": self._show_room_tool,
+            "noise_check": self._show_noise_check,
             "system_check": self._refresh_system_check,
             "open_config": lambda: self._open_folder(
                 default_settings_path().parent, "настроек"),
@@ -3118,6 +3120,45 @@ class AudioEnhancerGUI:
         canvas = FigureCanvasTkAgg(fig, master=plot_frame)
         canvas.draw()
         canvas.get_tk_widget().pack(fill=tk.BOTH, expand=True)
+
+    def _show_noise_check(self):
+        """Report both noise estimates side by side.
+
+        The point is not the number but whether two independent looks agree.
+        """
+        path = self.analyze_path.get() or self.input_path.get()
+        if not path or not os.path.exists(path):
+            messagebox.showwarning("Шум", "Сначала выберите файл для анализа")
+            return
+        if not self._begin_task("noise_check"):
+            return
+
+        def worker():
+            try:
+                audio, sr = load_audio(path, sr=None, mono=False, duration=60)
+                estimate = estimate_noise_two_ways(audio, sr)
+                lines = [estimate.describe()]
+                if estimate.reason:
+                    lines.append(estimate.reason)
+                lines.append(
+                    f"Паузы использованы: {estimate.statistics['pause_frames']} "
+                    f"из {estimate.statistics['frames']} кадров; "
+                    f"динамика {estimate.statistics['dynamic_range_db']:.1f} дБ.")
+                lines.append(
+                    "Совпадение двух независимых оценок — довод в пользу того, "
+                    "что шум измерен, а не выдуман. Расхождение означает, что "
+                    "один из взглядов обманывается материалом."
+                    if estimate.usable else
+                    "Действовать по такому измерению нельзя: оценки не сошлись.")
+                self._ui(messagebox.showinfo, "Шум — два измерения",
+                         "\n\n".join(lines))
+            except Exception as exc:
+                LOGGER.exception("Noise check failed")
+                self._ui(messagebox.showerror, "Шум", str(exc))
+            finally:
+                self._end_task("noise_check")
+
+        threading.Thread(target=worker, daemon=True).start()
 
     # ── Комната ───────────────────────────────
     def _show_room_tool(self):
