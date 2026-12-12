@@ -44,6 +44,7 @@ class Theme:
             ('Hint.TLabel', dict(font=('Segoe UI', 8, 'italic'), foreground=cls.FG_DIM, background=cls.BG)),
             ('Good.TLabel', dict(font=('Segoe UI', 10, 'bold'), foreground=cls.SUCCESS, background=cls.BG)),
             ('Bad.TLabel', dict(font=('Segoe UI', 10, 'bold'), foreground=cls.DANGER, background=cls.BG)),
+            ('Neutral.TLabel', dict(font=('Segoe UI', 10, 'bold'), foreground=cls.WARN, background=cls.BG)),
             ('Status.TLabel', dict(font=('Segoe UI', 9), background=cls.BG2, foreground=cls.FG_DIM)),
             ('Play.TLabel', dict(font=('Segoe UI', 11, 'bold'), foreground=cls.SUCCESS, background=cls.BG)),
             ('Val.TLabel', dict(font=('Segoe UI', 9, 'bold'), foreground=cls.WARN, background=cls.BG)),

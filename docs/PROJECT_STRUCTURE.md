@@ -15,12 +15,13 @@
 ## `core/`
 
 - [`restorer.py`](../core/restorer.py) — восстановление и DSP-цепочка, `noise_report` о применённом шумоподавлении;
-- [`denoise.py`](../core/denoise.py) — профиль шума по тихим участкам и мягкий спектральный гейт (собственная реализация на `numpy`, без `noisereduce`): `NoiseProfile`, `estimate_noise_profile`, `reduce_noise`;
+- [`denoise.py`](../core/denoise.py) — профиль шума по тихим участкам и мягкий спектральный гейт (собственная реализация на `numpy`, без `noisereduce`): `NoiseProfile` (хранит отдельные кадры тихих участков), `estimate_noise_profile`, `reduce_noise`, «плоскость» спектра в полосе 300–6000 Гц;
+- [`limiter.py`](../core/limiter.py) — прозрачный пиковый лимитер `peak_limit`: общая для каналов огибающая, материал ниже порога проходит с усилением 1.0 (замена `pedalboard.Limiter`, который поднимал уровень до порога);
 - [`analyzer.py`](../core/analyzer.py) — спектр, громкость и эвристические рекомендации;
 - [`auto_master.py`](../core/auto_master.py) — gain-only LUFS-нормализация с 4× true-peak ceiling;
 - [`mcp_tools.py`](../core/mcp_tools.py) — ограниченный локальный анализ, восстановление и мастеринг для MCP;
 - [`mixer.py`](../core/mixer.py) — сведение стемов Demucs на 4/6 дорожек, возвращает `(audio, sr, headroom_db)`;
-- [`realtime_eq.py`](../core/realtime_eq.py) — рендер EQ-превью;
+- [`realtime_eq.py`](../core/realtime_eq.py) — рендер живого превью той же цепочкой, что и экспорт: шумоподавление, гейт, сибилянты, EQ, компрессор, gain, reverb, лимитер;
 - [`separator.py`](../core/separator.py) — AI-разделение через Demucs;
 - [`antidetect.py`](../core/antidetect.py) — дополнительная постобработка аудио.
 
@@ -46,6 +47,8 @@
 - [`test_gui_smoke.py`](../tests/test_gui_smoke.py) — сборка окна и вкладок в Windows CI;
 - [`test_separator.py`](../tests/test_separator.py) — защита от неподдерживаемого surround;
 - [`test_mcp_tools.py`](../tests/test_mcp_tools.py) — ограничения доступа, защита исходников, сквозная обработка и MCP-регистрация;
-- [`test_denoise_and_balance.py`](../tests/test_denoise_and_balance.py) — снижение шумового порога без потери сигнала, мягкость гейта, монотонность ползунка силы, тональный баланс и дизеринг.
+- [`test_denoise_and_balance.py`](../tests/test_denoise_and_balance.py) — снижение шумового порога без потери сигнала, мягкость гейта, монотонность ползунка силы, тональный баланс и дизеринг;
+- [`test_limiter_and_preview.py`](../tests/test_limiter_and_preview.py) — прозрачность лимитера, сохранение стереообраза, независимость гейта от частоты дискретизации и совпадение превью с экспортом;
+- [`test_ui_fixes.py`](../tests/test_ui_fixes.py) — нейтральная оценка громкости, единый фильтр диалогов, сообщение для `.m4a` и подбор размера окна.
 
-Всего 61 тест, один GUI-тест пропускается вне Windows. Временные тестовые файлы, логи, стемы и экспорты исключены через [`.gitignore`](../.gitignore).
+Всего 85 тестов, один GUI-тест пропускается вне Windows. Временные тестовые файлы, логи, стемы и экспорты исключены через [`.gitignore`](../.gitignore).

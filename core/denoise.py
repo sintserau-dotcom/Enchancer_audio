@@ -72,13 +72,29 @@ _PROFILE_STD_FACTOR = 2.0
 # SNR loss on real recordings.
 _MIN_FLATNESS = 0.25
 _FLATNESS_FRAME = 1024
+# Flatness is measured in this band only. Resampling to 44.1/48 kHz leaves
+# imaging around the original Nyquist: on a 24 kHz source the full-band score
+# of clearly audible hiss collapsed from 0.561 to 2.5e-06, so real noise looked
+# tonal and no profile was built. 300-6000 Hz stays free of that artefact and
+# still separates hiss (~0.5) from music (~0.00-0.33).
+_FLATNESS_BAND_HZ = (300.0, 6000.0)
+# A noise floor is stationary, so a few hundred frames describe it as well as
+# tens of thousands do (a 5-minute file otherwise holds 40+ MB).
+_MAX_PROFILE_FRAMES = 256
 # A quiet region this far down is digital silence rather than a noise floor.
 _SILENT_FLOOR_DB = -100.0
 
 
 @dataclass(frozen=True)
 class NoiseProfile:
-    """Explicit noise estimate taken from quiet regions of the recording."""
+    """Explicit noise estimate taken from quiet regions of the recording.
+
+    ``frames`` holds individual analysis frames (channels, frames, frame_len)
+    taken from the quiet regions. Gluing those regions into one signal (the
+    old representation) put hard jumps where pauses met: at 48 kHz that
+    inflated the per-bin standard deviation to 26 dB, the gate threshold rose
+    above the material and pauses were only attenuated by 1.7 dB instead of 15.
+    """
 
     samples: Optional[np.ndarray]
     floor_db: float
@@ -86,6 +102,7 @@ class NoiseProfile:
     dynamic_range_db: float
     coverage: float
     reason: str = ""
+    frames: Optional[np.ndarray] = None
 
     @property
     def detected(self) -> bool:
@@ -104,14 +121,22 @@ def _frame_levels_db(mono, frame=_FRAME, hop=_HOP):
     return 20.0 * np.log10(rms + 1e-12)
 
 
-def _spectral_flatness(samples):
-    """Spectral flatness of one frame: ~1 for white noise, ~0 for a tone."""
+def _spectral_flatness(samples, sample_rate=_FRAME * 10):
+    """Spectral flatness of one frame: ~1 for white noise, ~0 for a tone.
+
+    Measured only inside ``_FLATNESS_BAND_HZ`` so that resampling artefacts
+    cannot make broadband noise look tonal.
+    """
     window = np.hanning(samples.size)
     power = np.abs(np.fft.rfft(samples * window)) ** 2 + 1e-20
+    freqs = np.fft.rfftfreq(samples.size, 1.0 / float(sample_rate))
+    band = (freqs >= _FLATNESS_BAND_HZ[0]) & (freqs <= _FLATNESS_BAND_HZ[1])
+    if band.sum() >= 8:
+        power = power[band]
     return float(np.exp(np.mean(np.log(power))) / np.mean(power))
 
 
-def _noise_like_frames(mono, quiet_frames):
+def _noise_like_frames(mono, quiet_frames, sample_rate):
     """Keep only quiet frames whose spectrum is flat, i.e. noise-like."""
     selected = []
     for index in quiet_frames:
@@ -119,13 +144,13 @@ def _noise_like_frames(mono, quiet_frames):
         block = mono[start:start + _FLATNESS_FRAME]
         if block.size < _FLATNESS_FRAME:
             break
-        if _spectral_flatness(block) >= _MIN_FLATNESS:
+        if _spectral_flatness(block, sample_rate) >= _MIN_FLATNESS:
             selected.append(int(index))
     return np.asarray(selected, dtype=np.int64)
 
 
 def _quiet_mask(mono, sample_rate):
-    """Return (sample mask, stats) describing detected quiet regions."""
+    """Return (frame indices, stats) describing detected quiet regions."""
     levels = _frame_levels_db(mono)
     if levels.size < 8:
         return None, {
@@ -183,17 +208,13 @@ def _quiet_mask(mono, sample_rate):
     # Prefer frames whose spectrum is flat (hiss, room tone). Tonal residual in
     # the pauses -- mains hum, for instance -- is still noise, so when nothing
     # is flat the quiet frames are used as they are.
-    noise_frames = _noise_like_frames(mono, quiet_frames)
+    noise_frames = _noise_like_frames(mono, quiet_frames, sample_rate)
     if noise_frames.size == 0:
         noise_frames = quiet_frames
 
-    mask = np.zeros(mono.size, dtype=bool)
-    for index in noise_frames:
-        start = int(index) * _HOP
-        mask[start:min(mono.size, start + _FRAME)] = True
-
-    coverage = float(mask.sum()) / float(mono.size)
-    return mask, {
+    coverage = float(min(mono.size, noise_frames.size * _HOP
+                         + _FRAME)) / float(mono.size)
+    return noise_frames, {
         "floor_db": floor_db,
         "loud_db": loud_db,
         "dynamic_range_db": dynamic_range_db,
@@ -219,26 +240,35 @@ def estimate_noise_profile(audio, sample_rate):
         raise ValueError("audio must be 1-D or channels-first 2-D")
 
     mono = np.mean(data, axis=0, dtype=np.float32)
-    mask, stats = _quiet_mask(mono, sample_rate)
-    if mask is None:
+    quiet_frames, stats = _quiet_mask(mono, sample_rate)
+    if quiet_frames is None:
         return NoiseProfile(None, **stats)
 
-    profile = data[:, mask]
-    if profile.shape[1] < _MIN_PROFILE_SAMPLES:
+    starts = [int(index) * _HOP for index in quiet_frames]
+    starts = [start for start in starts if start + _FRAME <= data.shape[1]]
+    if len(starts) * _FRAME < _MIN_PROFILE_SAMPLES:
         stats = dict(stats)
         stats["reason"] = (
             f"quiet region too short for a noise profile "
-            f"({profile.shape[1] / sample_rate:.2f} s)"
+            f"({len(starts) * _FRAME / sample_rate:.2f} s)"
         )
-        stats["coverage"] = float(mask.sum()) / float(data.shape[1])
         return NoiseProfile(None, **stats)
 
+    if len(starts) > _MAX_PROFILE_FRAMES:
+        picks = np.linspace(0, len(starts) - 1, _MAX_PROFILE_FRAMES)
+        starts = [starts[int(round(pick))] for pick in picks]
+    frames = np.stack(
+        [data[:, start:start + _FRAME] for start in starts], axis=1
+    ).astype(np.float32)
+    profile = np.ascontiguousarray(frames.reshape(data.shape[0], -1))
+
     return NoiseProfile(
-        np.ascontiguousarray(profile, dtype=np.float32),
+        profile,
         floor_db=stats["floor_db"],
         loud_db=stats["loud_db"],
         dynamic_range_db=stats["dynamic_range_db"],
         coverage=stats["coverage"],
+        frames=frames,
     )
 
 
@@ -265,9 +295,21 @@ def _mean_db_spectrum(samples, n_fft):
     return 20.0 * np.log10(magnitude.T + 1e-12)
 
 
-def _gate_gain_db(signal, profile_samples, n_fft, strength):
+def _noise_db_per_bin(profile, n_fft):
+    """Per-bin noise spectrum statistics taken from individual profile frames."""
+    frames = profile.frames
+    if frames is None:
+        # Fallback for profiles assembled elsewhere: frame the samples directly.
+        return _mean_db_spectrum(profile.samples, n_fft)
+    window = np.hanning(frames.shape[-1])
+    mono = np.mean(frames, axis=0, dtype=np.float32)  # (frames, frame_len)
+    magnitude = np.abs(np.fft.rfft(mono * window, axis=1))
+    return 20.0 * np.log10(magnitude.T + 1e-12)
+
+
+def _gate_gain_db(profile, signal, n_fft, strength):
     """Per-bin gain (dB) that attenuates noise-like levels and leaves the rest."""
-    noise_db = _mean_db_spectrum(profile_samples, n_fft)
+    noise_db = _noise_db_per_bin(profile, n_fft)
     threshold = (
         np.percentile(noise_db, _PROFILE_PERCENTILE, axis=1)
         + _PROFILE_STD_FACTOR * np.std(noise_db, axis=1)
@@ -328,8 +370,24 @@ def reduce_noise(audio, sample_rate, profile, prop_decrease=0.6):
     processed = np.empty_like(data)
     strength = float(prop_decrease)
     for channel in range(data.shape[0]):
-        reference = samples[0] if samples.shape[0] == 1 else samples[channel]
-        processed[channel] = _gate_gain_db(
-            data[channel], reference, n_fft, strength
-        )
+        if profile.frames is not None and profile.frames.shape[0] > 1:
+            frames = profile.frames[channel]
+            single = NoiseProfile(
+                np.ascontiguousarray(frames.reshape(-1)),
+                floor_db=profile.floor_db,
+                loud_db=profile.loud_db,
+                dynamic_range_db=profile.dynamic_range_db,
+                coverage=profile.coverage,
+                frames=frames[np.newaxis, ...],
+            )
+        else:
+            reference = samples[0] if samples.shape[0] == 1 else samples[channel]
+            single = NoiseProfile(
+                reference,
+                floor_db=profile.floor_db,
+                loud_db=profile.loud_db,
+                dynamic_range_db=profile.dynamic_range_db,
+                coverage=profile.coverage,
+            )
+        processed[channel] = _gate_gain_db(single, data[channel], n_fft, strength)
     return processed
