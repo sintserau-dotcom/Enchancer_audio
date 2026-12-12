@@ -49,6 +49,7 @@ from core.restorer import AudioRestorer
 from core.realtime_eq import RealtimeEQ
 from core.separator import AIStemSeparator
 from core.antidetect import AntiDetectProcessor
+from core.antidetect_settings import collect_postprocess_settings
 from core.mixer import mix_stems
 from shared.audio_io import get_audio_duration, load_audio, write_audio
 from shared.loudness import measure_loudness
@@ -2920,21 +2921,7 @@ class AudioEnhancerGUI:
         if not out:
             out = os.path.splitext(inp)[0] + "_postprocessed.wav"
             self.ad_output.set(out)
-        settings = {
-            'resample': self.ad_resample.get(),
-            'micro_pitch': self.ad_micro_pitch.get(),
-            'pitch_cents': self.ad_pitch_cents.get(),
-            'micro_tempo': self.ad_micro_tempo.get(),
-            'tempo_factor': self.ad_tempo_factor.get(),
-            'analog': self.ad_analog.get(),
-            'warmth': self.ad_warmth.get(),
-            'analog_noise': -60,
-            'room_tone': self.ad_room.get(),
-            'room_level': self.ad_room_level.get(),
-            'stereo_humanize': self.ad_stereo.get(),
-            'vinyl': self.ad_vinyl.get(),
-            'dither': self.ad_dither.get(),
-        }
+        settings = collect_postprocess_settings(lambda name: getattr(self, name).get())
         if not self._begin_task("antidetect"):
             return
         threading.Thread(
