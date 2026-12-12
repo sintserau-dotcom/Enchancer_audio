@@ -57,6 +57,20 @@ echo The first install may take a while; PyTorch and AI packages are large.
 "%VENV_PY%" -m pip install --disable-pip-version-check -r "%ROOT%requirements.txt"
 if errorlevel 1 goto :pip_error
 
+rem Extras are optional: drag-and-drop must never stop the app from starting.
+echo.
+echo Installing optional extras.
+"%VENV_PY%" -m pip install --disable-pip-version-check -r "%ROOT%requirements-extras.txt"
+if errorlevel 1 goto :extras_warning
+goto :launch
+
+:extras_warning
+echo.
+echo Optional extras were not installed. The app will start without them;
+echo dragging files onto the window will be unavailable until they install.
+
+:launch
+
 echo.
 echo Starting Audio Restorer + AI...
 "%VENV_PY%" "%ROOT%main.py"

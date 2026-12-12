@@ -247,5 +247,47 @@ class PlotZoomTest(unittest.TestCase):
         self.assertLessEqual(level, 50.0)
 
 
+class OptionalDependencyInstallTest(unittest.TestCase):
+    """Drag-and-drop must not be able to stop the app from being installed.
+
+    ``tkinterdnd2`` started life as an ordinary line in ``requirements.txt``,
+    but ``run.bat`` aborts on any failed ``pip install``. A missing wheel, an
+    offline machine or a self-built Python would then have prevented the whole
+    app from starting because of a feature it can live without, so the package
+    moved to a separate file installed on a best-effort basis.
+    """
+
+    ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+    def _read(self, name):
+        with open(os.path.join(self.ROOT, name), encoding="utf-8") as handle:
+            return handle.read()
+
+    def test_required_requirements_do_not_contain_optional_packages(self):
+        required = self._read("requirements.txt").lower()
+        self.assertNotIn("tkinterdnd2", required)
+
+    def test_extras_file_carries_the_optional_package(self):
+        extras = self._read("requirements-extras.txt").lower()
+        self.assertIn("tkinterdnd2", extras)
+
+    def test_run_bat_installs_extras_without_failing(self):
+        script = self._read("run.bat")
+        self.assertIn("requirements-extras.txt", script)
+        # The extras install must not jump to the fatal pip error handler: that
+        # is exactly the bug this test exists to prevent from coming back.
+        extras_block = script.split("requirements-extras.txt", 1)[1]
+        self.assertNotIn("goto :pip_error", extras_block.split(":launch")[0])
+        self.assertIn(":extras_warning", extras_block)
+        # ...and the app must still start after the warning.
+        warning_block = script.split(":extras_warning", 1)[1]
+        self.assertIn(":launch", warning_block)
+        self.assertIn("main.py", warning_block)
+
+    def test_installation_docs_mention_the_optional_step(self):
+        docs = self._read(os.path.join("docs", "INSTALLATION.md"))
+        self.assertIn("requirements-extras.txt", docs)
+
+
 if __name__ == "__main__":
     unittest.main()
