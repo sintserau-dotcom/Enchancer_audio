@@ -267,15 +267,21 @@ class AudioEnhancerGUI:
             self._closing = True
 
     # ── Пресеты ───────────────────────────────
-    def _build_preset_picker(self, parent, kind, var_map, title):
-        """Build a preset chooser for one tab.
+    def _build_preset_picker(self, parent, kind, var_map, title=None,
+                             layout="pack"):
+        """Build a preset chooser and place it in ``parent``.
 
-        ``var_map`` maps preset keys to the tk variables that back the widgets,
-        so applying a preset writes the same values the sliders would and the
-        Live Preview picks them up without extra plumbing.
+        Tk forbids mixing geometry managers inside one container: the
+        restoration tab packs its children, the enhancement tab grids them. A
+        preset block that always called ``pack`` therefore crashed the whole
+        window on the enhancement tab with "cannot use geometry manager pack
+        inside ... which already has slaves managed by grid". ``layout`` states
+        which manager the caller's container already uses.
         """
+        title = title or "  ✨  Пресеты  "
         frame = ttk.LabelFrame(parent, text=title, padding=8)
-        frame.pack(fill=tk.X, pady=6)
+        if layout == "pack":
+            frame.pack(fill=tk.X, pady=6)
         frame.columnconfigure(1, weight=1)
 
         names = [name for name, _ in preset_names(kind)]
@@ -734,8 +740,7 @@ class AudioEnhancerGUI:
         # Файлы
         self._build_file_picker(c)
 
-        self._build_preset_picker(c, "restore", self._preset_vars("restore"),
-                                  "  ✨  Пресеты  ")
+        self._build_preset_picker(c, "restore", self._preset_vars("restore"))
 
         # Параметры
         pf = ttk.LabelFrame(c, text="  ⚙  Параметры обработки  ", padding=10)
@@ -885,10 +890,12 @@ class AudioEnhancerGUI:
             for lbl, var, lo, hi, tip in sliders:
                 self._eq_slider(gf, lbl, var, lo, hi, tip)
 
+        # The enhancement tab manages children with grid, so the preset block
+        # must be added the same way.
         self._build_preset_picker(
             main, "enhance", self._preset_vars("enhance"),
-            "  ✨  Пресеты  ").grid(row=1, column=0, columnspan=2,
-                                   sticky="ew", pady=(8, 0))
+            layout="grid").grid(row=1, column=0, columnspan=2,
+                                sticky="ew", pady=(8, 0))
 
         # ── Правая часть — Live Preview ──
         right = ttk.LabelFrame(main, text="  🔊  Live Preview  ", padding=10)
