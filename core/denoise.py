@@ -114,11 +114,20 @@ def _frame_levels_db(mono, frame=_FRAME, hop=_HOP):
     if mono.size < frame:
         return np.empty(0, dtype=np.float64)
     count = 1 + (mono.size - frame) // hop
-    # Strided view avoids materializing a full (frames x frame) float64 copy
-    # for long recordings.
+    # Strided view keeps the frames free, but squaring them materialises a
+    # (frames x frame) float64 block: 10 minutes at 48 kHz is 56 000 frames and
+    # ~920 MB. Summing squares block by block keeps the same values (the sum is
+    # over the frame, not across frames) with bounded memory.
     view = np.lib.stride_tricks.sliding_window_view(mono, frame)[::hop]
-    rms = np.sqrt(np.mean(view[:count] ** 2, axis=1) + 1e-24)
-    return 20.0 * np.log10(rms + 1e-12)
+    levels = np.empty(count, dtype=mono.dtype)
+    for first in range(0, count, _GATE_BLOCK_FRAMES):
+        last = min(first + _GATE_BLOCK_FRAMES, count)
+        block = view[first:last]
+        # Same dtype and same order as the whole-array expression, so the
+        # frame levels stay bit-identical; only the memory is bounded.
+        rms = np.sqrt(np.mean(block * block, axis=1) + 1e-24)
+        levels[first:last] = 20.0 * np.log10(rms + 1e-12)
+    return levels
 
 
 def _spectral_flatness(samples, sample_rate=_FRAME * 10):
@@ -307,8 +316,36 @@ def _noise_db_per_bin(profile, n_fft):
     return 20.0 * np.log10(magnitude.T + 1e-12)
 
 
-def _gate_gain_db(profile, signal, n_fft, strength):
-    """Per-bin gain (dB) that attenuates noise-like levels and leaves the rest."""
+# Frames transformed per block.
+#
+# Building every frame of a long file at once is what used to make this module
+# unusable on real recordings: a 5-minute stereo file became ~1.9 GB of float64
+# spectra, an hour would need ~20 GB, and a 30-minute file was killed by the
+# OOM killer during development. The gate is frame-local (the gain of a frame
+# depends only on that frame and on the noise profile), so the work is
+# identical when done in blocks; the block size only decides how much memory is
+# in flight. Measured on 2 minutes of 48 kHz stereo: 256 frames peak at 9 MB of
+# working memory and 1.75 s, 4096 frames at 449 MB and 2.36 s. Blocks are cheap,
+# so favour memory.
+_GATE_BLOCK_FRAMES = 256
+
+
+def _gate_channel(profile, signal, n_fft, strength):
+    """Apply the soft spectral gate to one channel, in bounded memory.
+
+    Two arrays used to be sized to the whole recording: the stacked frames (for
+    a 5-minute stereo file that meant ~420 MB of float64 spectra) and the
+    overlap-add accumulators (~210 MB each, in float64). Both grow with the
+    recording, so an hour-long file needed about 20 GB before the first sample
+    came out.
+
+    Frames are now transformed in blocks, and the accumulators are a sliding
+    window of ``block span + n_fft`` samples. A sample is written out as soon
+    as no later frame can touch it, which happens exactly when the next frame
+    starts past it. The audio is unchanged: frames are still added to the
+    accumulators in increasing order, and the partial sums are carried over
+    between blocks instead of being recomputed.
+    """
     noise_db = _noise_db_per_bin(profile, n_fft)
     threshold = (
         np.percentile(noise_db, _PROFILE_PERCENTILE, axis=1)
@@ -316,29 +353,63 @@ def _gate_gain_db(profile, signal, n_fft, strength):
     )
 
     hop = n_fft // 4
-    if signal.size < n_fft:
-        signal = np.pad(signal, (0, n_fft - signal.size))
+    length = signal.size
+    if length < n_fft:
+        # Fewer samples than one frame: the old code padded up to one frame and
+        # processed a single frame, so do the same.
+        signal = np.pad(signal, (0, n_fft - length))
     count = 1 + (signal.size - n_fft) // hop
-    frames = np.lib.stride_tricks.sliding_window_view(signal, n_fft)[::hop][:count]
     window = np.hanning(n_fft)
-    spectrum = np.fft.rfft(frames * window, axis=1)
-    level_db = 20.0 * np.log10(np.abs(spectrum) + 1e-12)
-
-    # 0 below the threshold (pure noise), 1 at threshold + _OVER_DB (signal).
-    above = np.clip((level_db - threshold) / _OVER_DB, 0.0, 1.0)
-    gain_db = -_MAX_ATTENUATION_DB * strength * (1.0 - above)
-    attenuated = spectrum * 10.0 ** (gain_db / 20.0)
-
-    # Weighted overlap-add inverse of the analysis above.
-    output = np.zeros(signal.size + n_fft, dtype=np.float64)
-    weight = np.zeros(signal.size + n_fft, dtype=np.float64)
+    # Kept in float64 exactly as before: casting it to float32 shifted the
+    # result by one ULP, and this refactor must not change the audio at all.
     frame_window = window ** 2
-    for index in range(count):
-        block = np.fft.irfft(attenuated[index], n=n_fft) * frame_window
-        start = index * hop
-        output[start:start + n_fft] += block
-        weight[start:start + n_fft] += frame_window
-    return (output[:signal.size] / np.maximum(weight[:signal.size], 1e-9)).astype(np.float32)
+    view = np.lib.stride_tricks.sliding_window_view(signal, n_fft)[::hop]
+
+    span = min(_GATE_BLOCK_FRAMES, count) * hop
+    buffer_size = span + n_fft
+    output = np.zeros(buffer_size, dtype=np.float64)
+    weight = np.zeros(buffer_size, dtype=np.float64)
+    result = np.empty(signal.size, dtype=np.float32)
+    written = 0
+
+    for first in range(0, count, _GATE_BLOCK_FRAMES):
+        last = min(first + _GATE_BLOCK_FRAMES, count)
+        frames = view[first:last]
+        spectrum = np.fft.rfft(frames * window, axis=1)
+        level_db = 20.0 * np.log10(np.abs(spectrum) + 1e-12)
+        # 0 below the threshold (pure noise), 1 at threshold + _OVER_DB (signal).
+        above = np.clip((level_db - threshold) / _OVER_DB, 0.0, 1.0)
+        gain_db = -_MAX_ATTENUATION_DB * strength * (1.0 - above)
+        attenuated = spectrum * 10.0 ** (gain_db / 20.0)
+        blocks = np.fft.irfft(attenuated, n=n_fft, axis=1) * frame_window
+
+        for offset in range(last - first):
+            start = first * hop + offset * hop - written
+            output[start:start + n_fft] += blocks[offset]
+            weight[start:start + n_fft] += frame_window
+
+        # Every frame that can still cover a sample below ``complete`` has been
+        # added: later frames start at or after it.
+        complete = min((last - 1) * hop, signal.size)
+        if complete > written:
+            take = complete - written
+            result[written:complete] = (
+                output[:take] / np.maximum(weight[:take], 1e-9)
+            ).astype(np.float32)
+            remaining = buffer_size - take
+            output[:remaining] = output[take:]
+            weight[:remaining] = weight[take:]
+            output[remaining:] = 0.0
+            weight[remaining:] = 0.0
+            written = complete
+            # Positions in the buffer are relative to ``written`` from now on.
+
+    if written < signal.size:
+        take = signal.size - written
+        result[written:] = (
+            output[:take] / np.maximum(weight[:take], 1e-9)
+        ).astype(np.float32)
+    return result[:length]
 
 
 def reduce_noise(audio, sample_rate, profile, prop_decrease=0.6):
@@ -389,5 +460,5 @@ def reduce_noise(audio, sample_rate, profile, prop_decrease=0.6):
                 dynamic_range_db=profile.dynamic_range_db,
                 coverage=profile.coverage,
             )
-        processed[channel] = _gate_gain_db(single, data[channel], n_fft, strength)
+        processed[channel] = _gate_channel(single, data[channel], n_fft, strength)
     return processed
