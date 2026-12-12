@@ -2,7 +2,6 @@
 librosa>=0.10.2,<0.12
 # This server uses the stable FastMCP API from the official SDK's 1.x line.
 mcp>=1.30,<2
-noisereduce>=3.0.3,<4
 numpy>=1.26,<2.3
 pedalboard>=0.9.17,<1
 pyloudnorm>=0.1.1,<0.3

@@ -100,8 +100,9 @@ class AudioMetricsTests(unittest.TestCase):
         report = TrackAnalyzer(str(path)).analyze()
 
         self.assertTrue(np.isnan(report["pct_high"]))
+        self.assertTrue(np.isnan(report["balance"]["tilt_db"]))
         self.assertEqual(report["suggested_settings"]["eq_high"], 0)
-        self.assertTrue(any("частотная полоса недоступна" in line
+        self.assertTrue(any("6-12 кГц: н/д" in line
                             for line in report["recommendations"]))
 
     def test_short_clip_analyzer_uses_adaptive_spectrum(self):
@@ -350,11 +351,13 @@ class AudioMetricsTests(unittest.TestCase):
             paths[name] = str(path)
             volumes[name] = 1.0
 
-        mixed, out_sr = mix_stems(paths, volumes)
+        mixed, out_sr, headroom_db = mix_stems(paths, volumes)
 
         self.assertEqual(out_sr, sample_rate)
         self.assertEqual(mixed.shape, samples.shape)
         self.assertAlmostEqual(float(np.mean(mixed)), 0.06, delta=0.002)
+        # Positive value = how much headroom was available (nothing was cut).
+        self.assertGreater(headroom_db, 0.0)
 
 
 if __name__ == "__main__":

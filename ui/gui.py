@@ -69,7 +69,7 @@ class AudioEnhancerGUI:
 
         # ── Восстановление ──
         self.noise_reduction = tk.BooleanVar(value=False)
-        self.noise_prop = tk.DoubleVar(value=0.3)
+        self.noise_prop = tk.DoubleVar(value=0.6)
         self.gate_enabled = tk.BooleanVar(value=False)
         self.gate_threshold = tk.DoubleVar(value=-60)
         self.gate_ratio = tk.DoubleVar(value=2)
@@ -349,10 +349,18 @@ class AudioEnhancerGUI:
 
         cb1 = ttk.Checkbutton(pf, text="Шумоподавление", variable=self.noise_reduction)
         cb1.grid(row=0, columnspan=4, sticky=tk.W, pady=3)
-        ToolTip(cb1, "Убирает фоновый шум.\nБезопасно при 0.2-0.4")
+        ToolTip(
+            cb1,
+            "Строит профиль шума по тихим участкам записи и подавляет его спектрально.\n"
+            "Если в записи нет пауз (плотная музыка), обработка сознательно пропускается:\n"
+            "без профиля она ухудшает звук.",
+        )
 
         self._slider_row(pf, 1, "Сила:", self.noise_prop, 0, 1,
-                         "0.2-0.3=деликатно\n0.4-0.5=средне\n0.6+=агрессивно")
+                         "Глубина подавления оценённого шума (до −40 дБ):\n"
+                         "0.3 = осторожно, паузы тише на ~10 дБ\n"
+                         "0.6 = по умолчанию, паузы тише на ~16 дБ\n"
+                         "1.0 = максимум, паузы тише на ~20 дБ")
 
         cb2 = ttk.Checkbutton(pf, text="Noise Gate", variable=self.gate_enabled)
         cb2.grid(row=2, columnspan=4, sticky=tk.W, pady=3)
@@ -1845,9 +1853,29 @@ class AudioEnhancerGUI:
             self._ui(self.restore_btn.config, state=tk.DISABLED)
             self._ui(self._show_pb, self.restore_pb)
             self._status("Восстановление…", Theme.ACCENT)
-            AudioRestorer(inp, out).process(settings)
-            self._status("Готово ✓", Theme.SUCCESS)
-            self._ui(messagebox.showinfo, "Готово", f"Сохранено:\n{out}")
+            restorer = AudioRestorer(inp, out)
+            restorer.process(settings, output_subtype="PCM_24")
+            report = restorer.noise_report or {}
+            if settings.get("noise_reduction") and not report.get("applied"):
+                reason = report.get("reason") or "нет подходящего участка тишины"
+                self._status("Готово, но шумоподавление не применено", Theme.WARN)
+                self._ui(
+                    messagebox.showwarning,
+                    "Шумоподавление не применено",
+                    "Файл сохранён, но шумоподавление пропущено:\n"
+                    f"{reason}.\n\n"
+                    "В записи нет участков тишины, по которым можно построить профиль шума. "
+                    "Обработка «наугад» ухудшила бы звук, поэтому сигнал оставлен без изменений.",
+                )
+            else:
+                self._status("Готово ✓", Theme.SUCCESS)
+                detail = f"Сохранено:\n{out}"
+                if report.get("applied"):
+                    detail += (
+                        f"\n\nПрофиль шума: {report.get('coverage', 0) * 100:.0f}% "
+                        f"длительности, сила {report.get('prop_decrease', 0):.2f}."
+                    )
+                self._ui(messagebox.showinfo, "Готово", detail)
         except Exception as e:
             LOGGER.exception("Restore failed")
             self._status(f"Ошибка: {e}", Theme.DANGER)
@@ -2004,7 +2032,7 @@ class AudioEnhancerGUI:
             if not is_current():
                 return
             set_status("⏳ Сведение…")
-            audio, sr = self._mix_stems(stem_paths, stem_volumes)
+            audio, sr, headroom_db = self._mix_stems(stem_paths, stem_volumes)
             if not is_current():
                 return
             fd, tmp = tempfile.mkstemp(suffix=".wav", prefix="mix_")
@@ -2014,7 +2042,13 @@ class AudioEnhancerGUI:
                 return
             if not self._start_pygame_playback(tmp, generation):
                 return
-            set_status("▶ Играет")
+            if headroom_db < -0.1:
+                set_status(
+                    f"▶ Играет (микс тише на {-headroom_db:.1f} дБ: "
+                    "сумма стемов превышала 0 дБ)"
+                )
+            else:
+                set_status("▶ Играет")
             while is_current() and self._pygame_playback_busy(generation):
                 _time.sleep(0.05)
             self._stop_pygame_playback_if_current(generation)
@@ -2052,10 +2086,18 @@ class AudioEnhancerGUI:
         try:
             self._ui(self._show_pb, self.mix_pb)
             self._status("Сведение…", Theme.ACCENT)
-            audio, sr = self._mix_stems(stem_paths, stem_volumes)
-            write_audio(out, audio, sr, subtype="PCM_16")
+            audio, sr, headroom_db = self._mix_stems(stem_paths, stem_volumes)
+            write_audio(out, audio, sr, subtype="PCM_24", dither=True)
             self._status("Микс сохранён ✓", Theme.SUCCESS)
-            self._ui(messagebox.showinfo, "Готово", f"Сохранено:\n{out}")
+            detail = f"Сохранено:\n{out}\n\nФормат: WAV PCM 24-bit"
+            if headroom_db < -0.1:
+                detail += (
+                    f"\n\nСумма стемов превышала 0 дБ, поэтому весь микс "
+                    f"уменьшен на {-headroom_db:.1f} дБ с сохранением баланса. "
+                    "Если тихая партия стала слишком тихой, поднимите её ползунок "
+                    "и сохраните снова."
+                )
+            self._ui(messagebox.showinfo, "Готово", detail)
         except Exception as e:
             self._status(f"Ошибка: {e}", Theme.DANGER)
             self._ui(messagebox.showerror, "Ошибка", str(e))
@@ -2106,6 +2148,7 @@ class AudioEnhancerGUI:
             return f"{value:.1f} {unit}" if np.isfinite(value) else "н/д"
 
         channels = r['channels']
+        ref_db = r.get('reference_band_db', float("nan"))
         channel_label = {1: "моно", 2: "стерео"}.get(
             channels, f"{channels}-канальный"
         )
@@ -2136,7 +2179,7 @@ class AudioEnhancerGUI:
             f"{'═' * 60}",
             f"  🔍 АНАЛИЗ: {r['filename']}",
             f"{'═' * 60}", "",
-            f"📋 ФАЙЛ",
+            "📋 ФАЙЛ",
             f"  Формат:      {r['format']} / {r['subtype']}",
             f"  Каналы:      {r['channels']} ({channel_label})",
             f"  Частота:     {r['sr']} Гц",
@@ -2144,16 +2187,16 @@ class AudioEnhancerGUI:
             f"  Размер:      {r['file_size_mb']:.1f} МБ",
             f"  Битрейт:     {r['bitrate_kbps']:.0f} кбит/с", "",
             f"{'─' * 60}",
-            f"🔊 ГРОМКОСТЬ",
+            "🔊 ГРОМКОСТЬ",
             f"  Sample peak: {r['peak_db']:.1f} dBFS ({peak_note})",
             f"  RMS level:   {r['rms_db']:.1f} dBFS",
             f"  Integrated:  {metric(r['lufs_integrated'], 'LUFS')}",
             f"  Crest factor: {r['crest_factor_db']:.1f} dB",
             f"  EBU LRA:     {metric(r['loudness_range_lu'], 'LU')}",
             f"{'─' * 60}",
-            f"📊 СПЕКТРАЛЬНЫЙ БАЛАНС", "",
-            f"  {'Полоса':<16} {'Диапазон':<14} {'%':>6} {'дБ':>8}",
-            f"  {'─' * 16} {'─' * 14} {'─' * 6} {'─' * 8}",
+            "📊 СПЕКТРАЛЬНЫЙ БАЛАНС", "",
+            f"  {'Полоса':<16} {'Диапазон':<14} {'%':>6} {'дБ':>8} {'Δ дБ':>7}",
+            f"  {'─' * 16} {'─' * 14} {'─' * 6} {'─' * 8} {'─' * 7}",
         ]
 
         for key, name in [
@@ -2171,14 +2214,20 @@ class AudioEnhancerGUI:
                 bar = "частота недоступна"
                 pct_text = f"{'н/д':>6}"
             db_text = f"{b['db']:>7.1f}" if np.isfinite(b['db']) else f"{'н/д':>7}"
-            lines.append(f"  {name:<16} {b['range']:<14} {pct_text} {db_text}")
+            rel = b['db'] - ref_db if np.isfinite(b['db']) and np.isfinite(ref_db) else float("nan")
+            rel_text = f"{rel:>+7.1f}" if np.isfinite(rel) else f"{'н/д':>7}"
+            lines.append(f"  {name:<16} {b['range']:<14} {pct_text} {db_text} {rel_text}")
             lines.append(f"  {'':16} {bar}")
 
         def percent(value):
             return f"{value:.0f}%" if np.isfinite(value) else "н/д"
 
         lines.extend([
-            "", f"  НЧ {percent(r['pct_low'])} | СЧ {percent(r['pct_mid'])} | ВЧ {percent(r['pct_high'])}",
+            "",
+            "  Δ дБ — уровень относительно полосы 500 Гц – 2 кГц; именно эти отклонения",
+            "  используются в рекомендациях и диагнозах.",
+            f"  Справочно, доли энергии: НЧ {percent(r['pct_low'])} | СЧ {percent(r['pct_mid'])} | "
+            f"ВЧ {percent(r['pct_high'])} (у плотной музыки почти не различаются).",
             f"  Центроид: {r['spectral_centroid_hz']:.0f} Гц  "
             f"({'тёмный' if r['spectral_centroid_hz'] < 1500 else 'нормальный' if r['spectral_centroid_hz'] < 3000 else 'яркий'})",
             "", f"{'─' * 60}",
@@ -2191,7 +2240,7 @@ class AudioEnhancerGUI:
         for _, title, desc in r['issues']:
             lines.extend([f"  {title}", f"    → {desc}", ""])
 
-        lines.extend([f"{'═' * 60}", f"💡 РЕКОМЕНДАЦИИ", f"{'═' * 60}"])
+        lines.extend([f"{'═' * 60}", "💡 РЕКОМЕНДАЦИИ", f"{'═' * 60}"])
         for rec in r['recommendations']:
             lines.append(f"  {rec}")
 
@@ -2199,7 +2248,7 @@ class AudioEnhancerGUI:
         if s:
             lines.extend([
                 "", f"{'═' * 60}",
-                f"🎛 НАСТРОЙКИ (кнопка «Применить»)", f"{'═' * 60}",
+                "🎛 НАСТРОЙКИ (кнопка «Применить»)", f"{'═' * 60}",
                 f"  EQ НЧ:    {s.get('eq_bass', 0):+.1f} дБ",
                 f"  EQ СЧ:    {s.get('eq_mid', 0):+.1f} дБ",
                 f"  EQ ВЧ:    {s.get('eq_high', 0):+.1f} дБ",

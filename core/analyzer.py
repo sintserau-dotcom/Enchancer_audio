@@ -14,9 +14,10 @@ class TrackAnalyzer:
         'bright':      {'label': '🎵 Яркий (поп/рок/метал)'},
         'warm':        {'label': '🎵 Тёплый (джаз/соул/R&B)'},
         'balanced':    {'label': '🎵 Сбалансированный'},
-        'muddy':       {'label': '⚠️ Мутный (перегруз середины)'},
+        'muddy':       {'label': '⚠️ Мутный (накопление 200-500 Гц)'},
         'thin':        {'label': '⚠️ Тонкий (не хватает низа)'},
-        'harsh':       {'label': '⚠️ Резкий (много верхних)'},
+        'dull':        {'label': '⚠️ Тёмный (спад выше 6 кГц)'},
+        'harsh':       {'label': '⚠️ Резкий (перебор 2-5 кГц)'},
     }
 
     def __init__(self, path):
@@ -31,6 +32,10 @@ class TrackAnalyzer:
 
     def analyze(self):
         """Полный анализ трека. Все данные — реальные измерения."""
+        if not np.isfinite(self.y_stereo).all():
+            raise ValueError(
+                "Audio contains NaN or infinite samples; repair the file first"
+            )
         r = {}
 
         # ── Реальные данные из файла ──
@@ -105,6 +110,37 @@ class TrackAnalyzer:
         r['pct_mid'] = band_pct(250, 6000)
         r['pct_high'] = band_pct(6000, 20000)
 
+        # ── Тональный баланс относительно опорной полосы 500 Гц – 2 кГц ──
+        #
+        # Доли энергии полос почти бесполезны для музыки: широкие полосы
+        # (250 Гц–6 кГц) забирают десятки процентов у любой записи, а узкие
+        # верхние — доли процента из-за естественного спада спектра. Поэтому
+        # диагноз строится на уровнях в дБ относительно середины, а «доля
+        # энергии» остаётся только как справочная величина.
+        reference_db = band_db(500, 2000)
+        r['reference_band_db'] = reference_db
+
+        def rel_db(lo, hi):
+            value = band_db(lo, hi)
+            if not np.isfinite(value) or not np.isfinite(reference_db):
+                return float("nan")
+            return float(value - reference_db)
+
+        r['balance'] = {
+            'sub_db': rel_db(20, 80),
+            'low_db': rel_db(80, 250),
+            'mud_db': rel_db(200, 500),
+            'low_mid_db': rel_db(250, 800),
+            'presence_db': rel_db(2000, 5000),
+            'high_db': rel_db(6000, 12000),
+            'air_db': rel_db(12000, 18000),
+            'tilt_db': (
+                float(band_db(1000, 3000) - band_db(6000, 12000))
+                if np.isfinite(band_db(1000, 3000)) and np.isfinite(band_db(6000, 12000))
+                else float("nan")
+            ),
+        }
+
         # Спектральный центроид по усреднённой мощности всего файла.
         r['spectral_centroid_hz'] = float(
             np.sum(freqs * S_mean) / (np.sum(S_mean) + 1e-10))
@@ -145,26 +181,45 @@ class TrackAnalyzer:
 
         return r
 
+    # Пороговые значения откалиброваны на наборе реальных записей (18 файлов
+    # из тестового набора librosa, 20-25 с каждый) и выражены в дБ
+    # относительно полосы 500 Гц - 2 кГц. Доли энергии для диагностики
+    # больше не используются: у любой плотной музыки они почти одинаковы.
+    BALANCE_THRESHOLDS = {
+        'mud_db': 10.0,          # 200-500 Гц выше середины => мутность
+        'low_db': 14.0,          # 80-250 Гц выше середины => перебор низа
+        'sub_db': 6.0,           # 20-80 Гц выше 80-250 Гц => гул/бубнение
+        'tilt_db': 30.0,         # спад 1k-3k к 6k-12k => глухой верх
+        'harsh_db': 1.0,         # 2k-5k ВЫШЕ середины => резкость (pink-тilt даёт -5)
+        'presence_low_db': -6.0, # 2k-5k заметно ниже середины => заваленная подача
+        'air_db': -15.0,         # 12k-18k сильно ниже третичной октавы
+    }
+
     def _detect_character(self, r):
-        """Определяет характер звучания на основе реальных измерений."""
-        pct_low = r['pct_low']
-        pct_mid = r['pct_mid']
-        pct_high = r['pct_high']
-        if pct_low > 45:
-            return 'bass_heavy'
-        elif pct_high > 30:
-            return 'harsh' if pct_low < 15 else 'bright'
-        elif pct_mid > 55 and pct_high < 15:
+        """Определяет характер звучания по тональному балансу в дБ."""
+        b = r.get('balance') or {}
+        mud = b.get('mud_db', float("nan"))
+        low = b.get('low_db', float("nan"))
+        tilt = b.get('tilt_db', float("nan"))
+        harsh = b.get('presence_db', float("nan"))
+        thr = self.BALANCE_THRESHOLDS
+
+        if np.isfinite(mud) and mud > thr['mud_db']:
             return 'muddy'
-        elif pct_low < 15:
-            return 'thin'
-        elif pct_low > 25 and pct_high < 18:
-            return 'warm'
-        else:
-            return 'balanced'
+        if np.isfinite(harsh) and harsh > thr['harsh_db']:
+            return 'harsh'
+        if np.isfinite(low) and low > thr['low_db']:
+            return 'bass_heavy'
+        if np.isfinite(tilt) and tilt > thr['tilt_db']:
+            return 'thin' if (np.isfinite(low) and low < 0) else 'dull'
+        if np.isfinite(tilt) and tilt < -6.0:
+            return 'bright'
+        return 'balanced'
 
     def _detect_issues(self, r):
         issues = []
+        b = r.get('balance') or {}
+        thr = self.BALANCE_THRESHOLDS
 
         # Пиковый уровень не доказывает наличие клиппинга; отдельно отмечаем
         # только сэмплы, вышедшие за 0 dBFS, и предупреждаем о малом headroom.
@@ -187,26 +242,47 @@ class TrackAnalyzer:
             issues.append(('info', '🔵 Низкая интегральная громкость',
                           f'Громкость = {r["lufs_integrated"]:.1f} LUFS.'))
 
-        # Спектр
-        if r['pct_low'] < 12:
+        if r['peak_db'] < -60.0:
+            issues.append(('warning', '🟡 Файл почти беззвучный',
+                          f'Пиковый уровень = {r["peak_db"]:.1f} дБFS. '
+                          'Тональные метрики на таком уровне недостоверны.'))
+
+        # Тональный баланс (дБ относительно 500 Гц - 2 кГц)
+        mud = b.get('mud_db', float("nan"))
+        if np.isfinite(mud) and mud > thr['mud_db']:
+            issues.append(('warning', '🟡 Мутность в области 200-500 Гц',
+                          f'Уровень 200-500 Гц на {mud:.1f} дБ выше середины. '
+                          'Звук может быть вязким/гудящим.'))
+
+        low = b.get('low_db', float("nan"))
+        if np.isfinite(low) and low < -14:
             issues.append(('info', '🔵 Мало низких частот',
-                          f'НЧ = {r["pct_low"]:.0f}% энергии. Звук тонкий. +3-6 дБ на 120 Гц.'))
-        elif r['pct_low'] > 50:
-            issues.append(('warning', '🟡 Перебор низких',
-                          f'НЧ = {r["pct_low"]:.0f}% энергии. Может гудеть. -2-5 дБ.'))
+                          f'Уровень 80-250 Гц на {low:.1f} дБ ниже середины. '
+                          'Звук тонкий; подъём 2-4 дБ у 120 Гц возможен, если это нужно по стилю.'))
+        elif np.isfinite(low) and low > thr['low_db']:
+            issues.append(('warning', '🟡 Перебор низких частот',
+                          f'Уровень 80-250 Гц на {low:.1f} дБ выше середины. '
+                          'Может гудеть на больших колонках.'))
 
-        if r['pct_high'] < 8:
-            issues.append(('info', '🔵 Мало верхних частот',
-                          f'ВЧ = {r["pct_high"]:.0f}% энергии. Звук глухой. +3-5 дБ на 6 кГц.'))
-        elif r['pct_high'] > 35:
-            issues.append(('warning', '🟡 Резкие верхние',
-                          f'ВЧ = {r["pct_high"]:.0f}% энергии. Может резать ухо. -2-4 дБ.'))
+        sub = b.get('sub_db', float("nan"))
+        if np.isfinite(sub) and sub > thr['sub_db']:
+            issues.append(('warning', '🟡 Выраженный саб-бас',
+                          f'20-80 Гц на {sub:.1f} дБ выше 80-250 Гц. '
+                          'На малых колонках это съедает запас и не слышно.'))
 
-        if r['pct_mid'] > 55:
-            issues.append(('info', '🔵 Перегруз середины',
-                          f'СЧ = {r["pct_mid"]:.0f}% энергии. Звук мутный. -2-3 дБ на 1 кГц.'))
+        tilt = b.get('tilt_db', float("nan"))
+        if np.isfinite(tilt) and tilt > thr['tilt_db']:
+            issues.append(('info', '🔵 Глухой верх',
+                          f'Полоса 1-3 кГц на {tilt:.1f} дБ громче 6-12 кГц. '
+                          'Это естественный спад для акустической музыки, но для современного '
+                          'сведения может быть тёмным. Проверяйте на слух, а не только по цифре.'))
 
-        # Стерео
+        harsh = b.get('presence_db', float("nan"))
+        if np.isfinite(harsh) and harsh > thr['harsh_db']:
+            issues.append(('warning', '🟡 Резкая подача (2-5 кГц)',
+                          f'Полоса 2-5 кГц на {harsh:.1f} дБ выше середины. '
+                          'Может резать слух на вокале и тарелках.'))
+
         if r['channels'] == 1:
             issues.append(('info', '🔵 Файл моно',
                           'Исходный файл содержит один канал.'))
@@ -216,6 +292,10 @@ class TrackAnalyzer:
         elif r['channels'] == 2 and r['stereo_width'] < 0.1:
             issues.append(('info', '🔵 Очень узкое стерео',
                           f'Ширина = {r["stereo_width"]:.2f}. Почти моно.'))
+        if r['channels'] == 2 and np.isfinite(r['stereo_corr']) and r['stereo_corr'] < -0.5:
+            issues.append(('warning', '🟡 Противофаза каналов',
+                          f'Корреляция L/R = {r["stereo_corr"]:.2f}. '
+                          'В моно часть энергии исчезнет; проверьте фазу микрофонов/сведения.'))
 
         if r['sr'] < 44100:
             issues.append(('warning', '🟡 Низкая частота дискретизации',
@@ -226,113 +306,101 @@ class TrackAnalyzer:
 
         return issues
 
+    @staticmethod
+    def _db_suggestion(value, high_limit, low_limit, high_cut, low_boost,
+                       dead_zone=1.0):
+        """Ограниченная по знаку и величине поправка в дБ."""
+        if not np.isfinite(value):
+            return 0.0
+        if value > high_limit + dead_zone:
+            return round(-min(high_cut, (value - high_limit) * 0.4), 1)
+        if value < low_limit - dead_zone:
+            return round(min(low_boost, (low_limit - value) * 0.4), 1)
+        return 0.0
+
     def _make_recommendations(self, r):
         recs = []
         char = r['character']
         profile = self.GENRE_PROFILES.get(char, self.GENRE_PROFILES['balanced'])
         recs.append(f"🎵 Характер звучания: {profile.get('label', char)}")
         recs.append("")
+        b = r.get('balance') or {}
+        thr = self.BALANCE_THRESHOLDS
 
-        # EQ recommendations only use bands represented by the source sample rate.
-        low = r['pct_low']
+        mud = b.get('mud_db', float("nan"))
+        if not np.isfinite(mud):
+            recs.append("📊 200-500 Гц: н/д (частотные данные недоступны)")
+        elif mud > thr['mud_db']:
+            cut = min(3.0, (mud - thr['mud_db']) * 0.4)
+            recs.append(f"📊 200-500 Гц: -{cut:.0f} дБ (на {mud:.1f} дБ выше середины, мутно)")
+        else:
+            recs.append(f"📊 200-500 Гц: OK ({mud:+.1f} дБ к середине)")
+
+        low = b.get('low_db', float("nan"))
         if not np.isfinite(low):
-            recs.append("📊 Низкие: н/д (частотные данные недоступны)")
-        elif low < 15:
-            boost = min(6, max(2, (20 - low) * 0.3))
-            recs.append(f"📊 Низкие: +{boost:.0f} дБ (сейчас {low:.0f}%, мало)")
-        elif low > 45:
-            cut = min(6, (low - 35) * 0.2)
-            recs.append(f"📊 Низкие: -{cut:.0f} дБ (сейчас {low:.0f}%, много)")
+            recs.append("📊 80-250 Гц: н/д")
+        elif low > thr['low_db']:
+            cut = min(4.0, (low - thr['low_db']) * 0.4)
+            recs.append(f"📊 80-250 Гц: -{cut:.0f} дБ (на {low:.1f} дБ выше середины)")
+        elif low < -14:
+            boost = min(4.0, (-14 - low) * 0.4)
+            recs.append(f"📊 80-250 Гц: +{boost:.0f} дБ (на {low:.1f} дБ ниже середины, тонко)")
         else:
-            recs.append(f"📊 Низкие: OK ({low:.0f}%)")
+            recs.append(f"📊 80-250 Гц: OK ({low:+.1f} дБ к середине)")
 
-        mid = r['pct_mid']
-        if not np.isfinite(mid):
-            recs.append("📊 Средние: н/д (частотные данные недоступны)")
-        elif mid > 55:
-            cut = min(4, (mid - 45) * 0.15)
-            recs.append(f"📊 Средние: -{cut:.0f} дБ (сейчас {mid:.0f}%, мутно)")
-        elif mid < 30:
-            boost = min(3, (35 - mid) * 0.2)
-            recs.append(f"📊 Средние: +{boost:.0f} дБ (сейчас {mid:.0f}%, пусто)")
+        tilt = b.get('tilt_db', float("nan"))
+        if not np.isfinite(tilt):
+            recs.append("📊 6-12 кГц: н/д (полоса выше Найквиста)")
+        elif tilt > thr['tilt_db']:
+            boost = min(3.0, (tilt - thr['tilt_db']) * 0.3)
+            recs.append(f"📊 6-12 кГц: +{boost:.0f} дБ (спад {tilt:.1f} дБ от 1-3 кГц, глухо)")
+        elif tilt < -6:
+            cut = min(3.0, (-6 - tilt) * 0.3)
+            recs.append(f"📊 6-12 кГц: -{cut:.0f} дБ (на {-tilt:.1f} дБ ярче 1-3 кГц, резко)")
         else:
-            recs.append(f"📊 Средние: OK ({mid:.0f}%)")
-
-        high = r['pct_high']
-        if not np.isfinite(high):
-            recs.append("📊 Верхние: н/д (частотная полоса недоступна при этой частоте дискретизации)")
-        elif high < 10:
-            boost = min(5, max(2, (15 - high) * 0.4))
-            recs.append(f"📊 Верхние: +{boost:.0f} дБ (сейчас {high:.0f}%, глухо)")
-        elif high > 30:
-            cut = min(4, (high - 25) * 0.2)
-            recs.append(f"📊 Верхние: -{cut:.0f} дБ (сейчас {high:.0f}%, резко)")
-        else:
-            recs.append(f"📊 Верхние: OK ({high:.0f}%)")
+            recs.append(f"📊 6-12 кГц: OK (спад {tilt:.1f} дБ — нормальный наклон)")
 
         recs.append("")
-
-        # Простые уровневые метрики не позволяют надёжно назначить компрессию.
         recs.append("📦 Компрессор: автоматический порог не предлагается; оцените на слух.")
-
-        # Лимитер
         recs.append(f"🔊 Лимитер: {'-1.0' if r['peak_db'] > -2 else '-0.5'} дБ")
-
         return recs
 
     def _suggest_settings(self, r):
         """Возвращает словарь рекомендуемых значений ползунков."""
         s = {}
+        b = r.get('balance') or {}
+        thr = self.BALANCE_THRESHOLDS
 
-        # EQ
-        low = r['pct_low']
-        if not np.isfinite(low):
-            s['eq_bass'] = 0
-        elif low < 15:
-            s['eq_bass'] = min(6, max(2, (20 - low) * 0.3))
-        elif low > 45:
-            s['eq_bass'] = max(-6, -(low - 35) * 0.2)
-        else:
-            s['eq_bass'] = 0
+        # EQ: подъём/срез считается от уровня в дБ относительно середины,
+        # а не от доли энергии, и ограничен по величине.
+        low = b.get('low_db', float("nan"))
+        s['eq_bass'] = self._db_suggestion(
+            low, high_limit=thr['low_db'], low_limit=-14.0,
+            high_cut=4.0, low_boost=4.0,
+        )
 
-        mid = r['pct_mid']
-        if not np.isfinite(mid):
-            s['eq_mid'] = 0
-        elif mid > 55:
-            s['eq_mid'] = max(-4, -(mid - 45) * 0.15)
-        elif mid < 30:
-            s['eq_mid'] = min(3, (35 - mid) * 0.2)
-        else:
-            s['eq_mid'] = 0
+        mud = b.get('mud_db', float("nan"))
+        s['eq_mid'] = self._db_suggestion(
+            mud, high_limit=thr['mud_db'], low_limit=float("-inf"),
+            high_cut=3.0, low_boost=0.0,
+        )
 
-        high = r['pct_high']
-        if not np.isfinite(high):
-            s['eq_high'] = 0
-        elif high < 10:
-            s['eq_high'] = min(5, max(2, (15 - high) * 0.4))
-        elif high > 30:
-            s['eq_high'] = max(-4, -(high - 25) * 0.2)
-        else:
-            s['eq_high'] = 0
+        tilt = b.get('tilt_db', float("nan"))
+        s['eq_high'] = self._db_suggestion(
+            tilt, high_limit=thr['tilt_db'], low_limit=-6.0,
+            high_cut=3.0, low_boost=3.0,
+        )
 
         # Не включаем компрессор автоматически на основании одного числа.
         s['comp_threshold'] = 0
         s['comp_ratio'] = 2
-
-        # Лимитер
         s['limiter'] = -1.0 if r['peak_db'] > -2 else -0.5
-
-        # Gain намеренно нейтральный: он не является эксайтером.
         s['output_gain_db'] = 0.0
-
-        # Реверб
         s['reverb_wet'] = (
             0.1 if np.isfinite(r['stereo_width']) and r['stereo_width'] < 0.1 else 0.0
         )
         s['reverb_room'] = 0.3
-
         return s
-
 
 # ─────────────────────────────────────────────
 #  ОБРАБОТКА АУДИО

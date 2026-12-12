@@ -18,6 +18,14 @@ class AudioFileInfo:
     frames: int
 
 
+def _probe_sample_rate(path):
+    """Return the container sample rate without decoding audio, if cheap."""
+    try:
+        return int(sf.info(str(path)).samplerate)
+    except Exception:
+        return None
+
+
 def _normalize_channels(audio, *, channels_first):
     """Return mono as 1-D and multichannel audio as channels-first 2-D."""
     arr = np.asarray(audio, dtype=np.float32)
@@ -46,24 +54,39 @@ def _to_mono(audio):
     return np.mean(audio, axis=0, dtype=np.float32)
 
 
-def _load_with_soundfile(path):
+def _load_with_soundfile(path, max_frames=None):
     # SoundFile returns frames-first; normalize it to the internal channel-first convention.
-    audio, sr = sf.read(path, dtype="float32", always_2d=False)
+    audio, sr = sf.read(
+        path, dtype="float32", always_2d=False,
+        frames=max_frames if max_frames is not None else -1,
+    )
     return _normalize_channels(audio, channels_first=False), int(sr)
 
 
-def _load_with_librosa(path):
+def _load_with_librosa(path, max_frames=None):
     # librosa returns channel-first audio when mono=False.
-    audio, sr = librosa.load(str(path), sr=None, mono=False)
+    if max_frames is None:
+        audio, sr = librosa.load(str(path), sr=None, mono=False)
+    else:
+        # librosa's ``duration`` is expressed in seconds of the source file.
+        with_sr = sf.info(str(path)).samplerate if path.suffix.lower() != ".wav" else None
+        duration = None
+        if with_sr:
+            duration = max_frames / float(with_sr)
+        audio, sr = librosa.load(
+            str(path), sr=None, mono=False, duration=duration
+        )
     return _normalize_channels(audio, channels_first=True), int(sr)
 
 
-def _load_wav_native(path):
+def _load_wav_native(path, max_frames=None):
     with contextlib.closing(wave.open(str(path), "rb")) as wav:
         channels = wav.getnchannels()
         sample_width = wav.getsampwidth()
         sr = wav.getframerate()
         frames = wav.getnframes()
+        if max_frames is not None:
+            frames = min(frames, int(max_frames))
         raw = wav.readframes(frames)
     dtype_map = {1: np.uint8, 2: np.int16, 3: np.uint8, 4: np.int32}
     if sample_width not in dtype_map:
@@ -101,18 +124,31 @@ def load_audio(path, sr=None, mono=False, duration=None):
         loaders.append(_load_wav_native)
     loaders.extend([_load_with_soundfile, _load_with_librosa])
 
+    # Only the requested prefix is decoded when a duration limit is given, so
+    # previewing the first minute of a long file does not read it all.
+    max_frames = None
+    duration = float(duration) if duration is not None and duration > 0 else None
+
     audio = None
     sample_rate = None
     for loader in loaders:
         try:
-            audio, sample_rate = loader(path)
+            try:
+                if duration is not None:
+                    probe_rate = _probe_sample_rate(path)
+                    max_frames = int(probe_rate * duration) if probe_rate else None
+                audio, sample_rate = loader(path, max_frames=max_frames)
+            except TypeError:
+                # Fallback loaders that do not accept the limit read the whole
+                # file; the post-load truncation below still applies.
+                audio, sample_rate = loader(path)
             break
         except Exception as exc:
             errors.append(f"{getattr(loader, '__name__', 'loader')}: {exc}")
     if audio is None:
         raise RuntimeError(f"Failed to load audio '{path}': {' | '.join(errors)}")
 
-    if duration is not None and duration > 0:
+    if duration is not None:
         max_samples = int(sample_rate * duration)
         if audio.ndim == 1:
             audio = audio[:max_samples]
@@ -125,8 +161,31 @@ def load_audio(path, sr=None, mono=False, duration=None):
     return audio.astype(np.float32), int(sample_rate)
 
 
-def write_audio(path, audio, sr, subtype="PCM_16", format=None, *, channels_first=False):
-    """Write mono or samples-first audio; set ``channels_first`` explicitly if needed."""
+_PCM_BITS = {"PCM_S8": 8, "PCM_16": 16, "PCM_24": 24, "PCM_32": 32}
+
+
+def _tpdf_dither(arr, bits):
+    """Add TPDF dither at the target quantisation step.
+
+    Without it, truncating a 32-bit float result (or a 24-bit intermediate)
+    into 16-bit PCM produces correlated quantisation distortion; with it the
+    error is noise-shaped-free, uncorrelated and 4.8 dB quieter at equal peak.
+    """
+    step = 1.0 / float(2 ** (bits - 1))
+    noise = (
+        np.random.random(arr.shape) + np.random.random(arr.shape) - 1.0
+    ).astype(np.float32)
+    return arr + noise * step
+
+
+def write_audio(path, audio, sr, subtype="PCM_16", format=None, *,
+                channels_first=False, dither=False):
+    """Write mono or samples-first audio; set ``channels_first`` explicitly if needed.
+
+    ``dither=True`` applies TPDF dither before integer PCM quantisation. It is
+    off by default so callers that already dither, or that export lossless
+    float/int formats, are not modified.
+    """
     path = Path(path)
     arr = np.asarray(audio, dtype=np.float32)
     if arr.ndim not in (1, 2):
@@ -135,6 +194,8 @@ def write_audio(path, audio, sr, subtype="PCM_16", format=None, *, channels_firs
         arr = arr.T
     if sr <= 0:
         raise ValueError("Sample rate must be positive")
+    if dither and subtype in _PCM_BITS:
+        arr = _tpdf_dither(arr, _PCM_BITS[subtype])
     try:
         sf.write(str(path), arr, sr, subtype=subtype, format=format)
         return

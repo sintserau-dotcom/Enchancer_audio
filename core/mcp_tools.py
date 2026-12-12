@@ -267,6 +267,10 @@ class AudioMCPTools:
             "sample_peak_dbfs": result.get("peak_db"),
             "rms_dbfs": result.get("rms_db"),
             "character": result.get("character"),
+            # Primary tonal diagnosis: band levels in dB relative to 500 Hz - 2 kHz.
+            # Percentage-of-energy splits are reported for reference only because
+            # they barely separate dense programme material.
+            "spectral_balance_db_reference": result.get("balance"),
             "spectral_energy_percent": {
                 "low": result.get("pct_low"),
                 "mid": result.get("pct_mid"),
@@ -461,9 +465,9 @@ class AudioMCPTools:
                 prefix=".mcp-enhance-", dir=str(self.allowed_root)
             ) as staging_dir:
                 intermediate = Path(staging_dir) / "restored.wav"
-                AudioRestorer(str(source), str(intermediate)).process(
-                    settings, output_subtype="PCM_24"
-                )
+                restorer = AudioRestorer(str(source), str(intermediate))
+                restorer.process(settings, output_subtype="PCM_24")
+                noise_report = restorer.noise_report or {}
                 if not intermediate.is_file() or intermediate.stat().st_size == 0:
                     raise RuntimeError("Audio cleanup did not create a valid intermediate WAV")
                 mastering = self._render_reserved_output(
@@ -483,6 +487,16 @@ class AudioMCPTools:
                 "This is conservative DSP cleanup, not a dedicated AI-generation "
                 "artifact repair model."
             ),
+        ]
+        if noise_reduction and not noise_report.get("applied"):
+            warnings.append(
+                "Noise reduction was NOT applied because no quiet passage suitable "
+                "for a noise profile was found: "
+                f"{noise_report.get('reason') or 'unknown reason'}. "
+                "The audio was left undenoised instead of being degraded by an "
+                "unguided filter."
+            )
+        warnings += [
             (
                 "It can reduce noise and correct broad tonal imbalance, but cannot "
                 "reliably repair every metallic, warbling, or hallucinated sound. "
@@ -512,9 +526,17 @@ class AudioMCPTools:
                     "LUFS and true-peak mastering",
                 ],
                 "restoration": {
-                    "noise_reduction_enabled": noise_reduction,
+                    "noise_reduction_requested": noise_reduction,
+                    "noise_reduction_applied": bool(noise_report.get("applied")),
+                    "noise_reduction_skipped_reason": (
+                        noise_report.get("reason") or None
+                    ),
+                    "noise_profile_dynamic_range_db": noise_report.get(
+                        "dynamic_range_db"
+                    ),
+                    "noise_profile_coverage": noise_report.get("coverage"),
                     "noise_reduction_amount": (
-                        noise_reduction_amount if noise_reduction else 0.0
+                        noise_reduction_amount if noise_report.get("applied") else 0.0
                     ),
                     "tone_correction_enabled": tone_correction,
                     "eq_gain_db": eq_gains,
