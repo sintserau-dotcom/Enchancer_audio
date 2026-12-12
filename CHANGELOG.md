@@ -2,7 +2,7 @@
 
 ## v0.7.0
 
-Не выпущено; ветка `arena/d438fdaf-enchancer-audio`. Заметки описывают изменения относительно v0.6.0.
+Выпущено 2026-12-12: <https://github.com/sintserau-dotcom/Enchancer_audio/releases/tag/v0.7.0>. Заметки описывают изменения относительно v0.6.0.
 
 ### Добавлено
 
@@ -20,7 +20,7 @@
 
 ## v0.6.0
 
-Не выпущено; ветка `arena/5bd39c03-enchancer-audio`. Заметки описывают изменения относительно v0.5.0.
+Выпущено 2026-12-12: <https://github.com/sintserau-dotcom/Enchancer_audio/releases/tag/v0.6.0>. Заметки описывают изменения относительно v0.5.0.
 
 ### Исправлено
 
