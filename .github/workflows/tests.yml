@@ -40,7 +40,13 @@ jobs:
               echo "FAILED: $name" | tee -a test-output.log
             }
           done
-          grep -E "^FAILED:" test-output.log || echo "all modules passed"
+          # ``::error::`` becomes an annotation, which the API exposes even when
+          # the job log itself cannot be downloaded.
+          if [ "$status" -ne 0 ]; then
+            summary=$(grep -E "^(FAILED:|(FAIL|ERROR):|Traceback|AssertionError|[A-Za-z]*Error:)" test-output.log | head -20 | tr "\n" " ")
+            echo "::error::Tests failed: ${summary:-see test-output.log}"
+          fi
+          tail -40 test-output.log
           exit $status
       - name: Upload test report
         if: always()
