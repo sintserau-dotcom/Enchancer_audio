@@ -3,7 +3,6 @@ from pedalboard import (
     Compressor,
     Gain,
     HighShelfFilter,
-    Limiter,
     LowShelfFilter,
     NoiseGate,
     PeakFilter,
@@ -11,6 +10,7 @@ from pedalboard import (
     Reverb,
 )
 from core.denoise import estimate_noise_profile, reduce_noise
+from core.limiter import peak_limit
 from shared.audio_io import load_audio, write_audio
 
 
@@ -58,6 +58,19 @@ class AudioRestorer:
             "coverage": profile.coverage,
             "prop_decrease": float(min(max(prop_decrease, 0.0), 1.0)),
         }
+        return self
+
+    def _limit_without_makeup(self, threshold_db, release_ms=80):
+        """Peak-limit without pedalboard's makeup gain.
+
+        ``pedalboard.Limiter`` normalises quiet material up to the threshold:
+        real tracks came out +4.2 dB louder at ``threshold_db=-0.5``, and a
+        -26 dBFS tone gained up to +14 dB at -6. That re-masters the audio
+        instead of protecting it from clipping, so
+        :func:`core.limiter.peak_limit` is used instead -- it leaves everything
+        below the threshold at unity gain.
+        """
+        self.audio = peak_limit(self.audio, self.sr, threshold_db, release_ms)
         return self
 
     def apply_pedalboard(self, board):
@@ -125,11 +138,15 @@ class AudioRestorer:
                 room_size=settings.get("reverb_room_size", 0.3),
                 wet_level=rw, dry_level=1.0 - rw))
 
+        self.apply_pedalboard(board)
+
+        # pedalboard's Limiter normalised everything up to its threshold, so
+        # peak limiting runs through core.limiter instead: material below the
+        # threshold keeps unity gain and only peaks are turned down.
         lt = settings.get("limiter_threshold", -0.5)
         if lt < 0:
-            board.append(Limiter(threshold_db=lt, release_ms=80))
+            self._limit_without_makeup(lt)
 
-        self.apply_pedalboard(board)
         self.save(subtype=output_subtype)
 
 

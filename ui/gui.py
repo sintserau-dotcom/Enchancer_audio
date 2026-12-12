@@ -46,12 +46,58 @@ from shared.system_check import run_system_check
 
 LOGGER = logging.getLogger(__name__)
 
+# Formats the loader can read. Every open dialog builds its filter from here so
+# the tabs cannot disagree about what is selectable.
+AUDIO_EXTENSIONS = ("*.wav", "*.flac", "*.mp3", "*.ogg")
+# soundfile has no MP4 support, so .m4a only works through audioread with
+# ffmpeg or gstreamer present. Offering it unconditionally meant that picking
+# such a file failed on load with "no backend available".
+M4A_PATTERN = "*.m4a"
+
+
+def _can_decode_m4a():
+    """True when audioread found a backend that can open MPEG-4 audio."""
+    try:
+        import audioread
+        backends = audioread.available_backends()
+    except Exception:
+        return False
+    names = {getattr(backend, "__name__", "").lower() for backend in backends}
+    # RawAudioFile only reads WAV; GstAudioFile/FFmpegAudioFile decode m4a.
+    return bool(names - {"rawaudiofile"})
+
+
+def audio_filetypes():
+    """Filter list for an open dialog, including .m4a only when decodable."""
+    patterns = list(AUDIO_EXTENSIONS)
+    if _can_decode_m4a():
+        patterns.append(M4A_PATTERN)
+    return [("Audio", " ".join(patterns)), ("All files", "*.*")]
+
 class AudioEnhancerGUI:
+    def _fit_window(self):
+        """Size the window to the screen instead of a fixed 1200x920.
+
+        A 920 px tall window does not fit a 1366x768 laptop: the bottom rows
+        (progress bars and action buttons) ended up off-screen and the fixed
+        ``minsize(1100, 800)`` made the window impossible to shrink.
+        """
+        try:
+            screen_w = int(self.root.winfo_screenwidth())
+            screen_h = int(self.root.winfo_screenheight())
+        except Exception:
+            screen_w, screen_h = 1200, 920
+        width = max(900, min(1200, int(screen_w * 0.86)))
+        height = max(600, min(920, int(screen_h * 0.86)))
+        x = max(0, (screen_w - width) // 2)
+        y = max(0, (screen_h - height) // 3)
+        self.root.geometry(f"{width}x{height}+{x}+{y}")
+        self.root.minsize(min(900, width), min(600, height))
+
     def __init__(self, root):
         self.root = root
         self.root.title("🎵 Audio Restorer + AI")
-        self.root.geometry("1200x920")
-        self.root.minsize(1100, 800)
+        self._fit_window()
         Theme.apply(root)
         self.root.grid_rowconfigure(0, weight=1)
         self.root.grid_columnconfigure(0, weight=1)
@@ -273,12 +319,12 @@ class AudioEnhancerGUI:
         bar.pack_forget()
 
     def _browse(self, var):
-        f = filedialog.askopenfilename(filetypes=[("Audio", "*.mp3 *.wav *.flac *.ogg *.m4a")])
+        f = filedialog.askopenfilename(filetypes=audio_filetypes())
         if f:
             var.set(f)
 
     def _pick_input(self):
-        f = filedialog.askopenfilename(filetypes=[("Audio", "*.mp3 *.wav *.flac")])
+        f = filedialog.askopenfilename(filetypes=audio_filetypes())
         if f:
             self.input_path.set(f)
             self.output_path.set(os.path.splitext(f)[0] + "_restored.wav")
@@ -327,20 +373,7 @@ class AudioEnhancerGUI:
                   style="Sub.TLabel").pack(anchor=tk.W, pady=(0, 12))
 
         # Файлы
-        ff = ttk.LabelFrame(c, text="  📁  Файлы  ", padding=10)
-        ff.pack(fill=tk.X, pady=6)
-        ff.columnconfigure(1, weight=1)
-        for r, (lbl, var, cmd, tip) in enumerate([
-            ("Вход:", self.input_path, self._pick_input,
-             "Исходный файл (MP3, WAV, FLAC)"),
-            ("Выход:", self.output_path, self._pick_output,
-             "Результат WAV 16-bit"),
-        ]):
-            l = ttk.Label(ff, text=lbl, width=8)
-            l.grid(row=r, column=0, sticky=tk.W, pady=5)
-            ToolTip(l, tip)
-            ttk.Entry(ff, textvariable=var).grid(row=r, column=1, padx=6, sticky=tk.EW)
-            ttk.Button(ff, text="…", width=4, command=cmd).grid(row=r, column=2)
+        self._build_file_picker(c)
 
         # Параметры
         pf = ttk.LabelFrame(c, text="  ⚙  Параметры обработки  ", padding=10)
@@ -400,6 +433,34 @@ class AudioEnhancerGUI:
         ttk.Label(parent, textvariable=var, width=6,
                   style="Val.TLabel").grid(row=row, column=2, padx=4)
 
+    def _build_file_picker(self, parent, title="  📁  Файлы  "):
+        """Input/output selector shared by the restore and enhance tabs.
+
+        Enhancement used to read the paths set on the restoration tab without
+        showing them anywhere, so pressing "Сохранить с улучшением" could
+        silently process a file the user had chosen on another tab. Both tabs
+        now display the very same variables.
+        """
+        ff = ttk.LabelFrame(parent, text=title, padding=10)
+        ff.pack(fill=tk.X, pady=6)
+        ff.columnconfigure(1, weight=1)
+        formats = ", ".join(ext.replace("*.", "").upper()
+                            for ext in AUDIO_EXTENSIONS)
+        for row, (label, var, command, tip) in enumerate([
+            ("Вход:", self.input_path, self._pick_input,
+             f"Исходный файл ({formats})"),
+            ("Выход:", self.output_path, self._pick_output,
+             "Результат WAV 24-bit с TPDF-дизерингом"),
+        ]):
+            lbl = ttk.Label(ff, text=label, width=8)
+            lbl.grid(row=row, column=0, sticky=tk.W, pady=5)
+            ToolTip(lbl, tip)
+            ttk.Entry(ff, textvariable=var).grid(
+                row=row, column=1, padx=6, sticky=tk.EW)
+            ToolTip(ttk.Button(ff, text="…", width=4, command=command),
+                    "Выбрать файл")
+        return ff
+
     # ═══════════════════════════════════════════
     #  TAB 2 — УЛУЧШЕНИЕ (REALTIME EQ)
     # ═══════════════════════════════════════════
@@ -412,6 +473,8 @@ class AudioEnhancerGUI:
                   style="Header.TLabel").pack(anchor=tk.W)
         ttk.Label(c, text="Двигайте ползунки — звук обновляется автоматически при воспроизведении",
                   style="Sub.TLabel").pack(anchor=tk.W, pady=(0, 10))
+
+        self._build_file_picker(c)
 
         main = ttk.Frame(c)
         main.pack(fill=tk.BOTH, expand=True)
@@ -512,7 +575,9 @@ class AudioEnhancerGUI:
         self.enhance_btn = ttk.Button(bf, text="💾  Сохранить с улучшением",
                                       command=self._do_enhance, width=28)
         self.enhance_btn.pack(side=tk.LEFT, padx=4)
-        ToolTip(self.enhance_btn, "Применить все настройки и сохранить файл")
+        ToolTip(self.enhance_btn,
+                "Применить настройки EQ и сохранить в файл, указанный в поле "
+                "«Выход» выше")
         self.enhance_pb = ttk.Progressbar(c, mode="indeterminate")
 
         self._tick_rteq()
@@ -615,9 +680,7 @@ class AudioEnhancerGUI:
         c.rowconfigure(8, weight=1)
 
     def _browse_auto_master_input(self):
-        path = filedialog.askopenfilename(
-            filetypes=[("Audio", "*.wav *.flac *.mp3 *.ogg *.m4a"), ("All files", "*.*")]
-        )
+        path = filedialog.askopenfilename(filetypes=audio_filetypes())
         if path:
             self.auto_master_input.set(path)
             self.auto_master_output.set(os.path.splitext(path)[0] + "_mastered.wav")
@@ -796,6 +859,8 @@ class AudioEnhancerGUI:
         self._status("Настройки сброшены", Theme.FG_DIM)
 
     def _get_eq_settings(self):
+        # The preview has to render the same chain as the export, so the
+        # restoration tab controls travel with the EQ ones.
         return {
             "eq_bass_gain": self.eq_bass_gain.get(),
             "eq_mid_gain": self.eq_mid_gain.get(),
@@ -806,6 +871,14 @@ class AudioEnhancerGUI:
             "reverb_wet": self.reverb_wet.get(),
             "reverb_room_size": self.reverb_room_size.get(),
             "limiter_threshold": self.limiter_threshold.get(),
+            "noise_reduction": self.noise_reduction.get(),
+            "noise_prop": self.noise_prop.get(),
+            "gate_enabled": self.gate_enabled.get(),
+            "gate_threshold": self.gate_threshold.get(),
+            "gate_ratio": self.gate_ratio.get(),
+            "gate_attack": 5.0,
+            "gate_release": 200.0,
+            "deesser": self.deesser.get(),
         }
 
     # ── Realtime EQ controls ──
@@ -817,8 +890,12 @@ class AudioEnhancerGUI:
         auto = self.output_path.get() or self.input_path.get()
         path = auto if auto and os.path.exists(auto) else None
         if not path:
-            path = filedialog.askopenfilename(filetypes=[("Audio", "*.mp3 *.wav *.flac")])
+            path = filedialog.askopenfilename(filetypes=audio_filetypes())
         if not path or not os.path.exists(path):
+            return
+        reason = self._unsupported_reason(path)
+        if reason:
+            messagebox.showerror("Формат не поддерживается", reason)
             return
 
         self._rteq_loading = True
@@ -1756,12 +1833,22 @@ class AudioEnhancerGUI:
         except Exception as e:
             self._status(f"Ошибка: {e}", Theme.DANGER)
 
-    def _score(self, key, diff, pos_good=True):
+    def _score(self, key, diff, pos_good=True, neutral=False):
+        """Show a change with its direction.
+
+        ``neutral`` is for quantities where neither direction is "better".
+        Loudness used to be scored with ``pos_good=True``, so any increase was
+        labelled "▲ лучше" even when the result was just louder, not better.
+        """
         lbl = self.score_labels[key]
+        suffix = "громче" if diff > 0 else "тише"
         if not np.isfinite(diff):
             lbl.config(text="н/д", style="TLabel")
         elif abs(diff) < 0.5:
             lbl.config(text="○ без изменений", style="TLabel")
+        elif neutral:
+            lbl.config(text=f"{'▲' if diff > 0 else '▼'} {suffix} "
+                             f"({diff:+.1f} дБ)", style="Neutral.TLabel")
         elif (diff > 0) == pos_good:
             lbl.config(text=f"▲ лучше ({diff:+.1f} дБ)", style="Good.TLabel")
         else:
@@ -1774,7 +1861,9 @@ class AudioEnhancerGUI:
         self._score("brightness", bh[1] - bh[0])
         self._score("body", bm[1] - bm[0])
         self._score("bass", bb[1] - bb[0])
-        self._score("loudness", 20 * np.log10((rp + eps) / (ro + eps)))
+        # Louder is not better: report the direction without a verdict.
+        self._score("loudness", 20 * np.log10((rp + eps) / (ro + eps)),
+                    neutral=True)
         lra_diff = lra_proc - lra_orig
         dynamics_text = (
             f"ΔLRA {lra_diff:+.1f} LU"
@@ -1820,10 +1909,25 @@ class AudioEnhancerGUI:
     # ═══════════════════════════════════════════
     #  ОБРАБОТКА — потоки
     # ═══════════════════════════════════════════
+    @staticmethod
+    def _unsupported_reason(path):
+        """Explain why ``path`` cannot be opened, or None when it can."""
+        suffix = os.path.splitext(path)[1].lower()
+        if suffix == ".m4a" and not _can_decode_m4a():
+            return (
+                "Формат .m4a требует ffmpeg или gstreamer: soundfile его не "
+                "читает. Установите ffmpeg или пересохраните файл в WAV/FLAC."
+            )
+        return None
+
     def _do_restore(self):
         inp = self.input_path.get()
         if not inp or not os.path.exists(inp):
             messagebox.showwarning("!", "Выберите существующий файл")
+            return
+        reason = self._unsupported_reason(inp)
+        if reason:
+            messagebox.showerror("Формат не поддерживается", reason)
             return
         out = self.output_path.get()
         if not out:

@@ -47,7 +47,7 @@ python -m pip install -r requirements-test.txt
 python -m unittest discover -s tests -v
 ```
 
-Сейчас это 61 тест (один GUI-тест пропускается вне Windows). Помимо тестов GitHub Actions на Windows/Python 3.11 запускает `compileall` и `ruff check . --select F,E9`, поэтому синтаксические ошибки и неопределённые имена не проходят CI.
+Сейчас это 85 тестов (один GUI-тест пропускается вне Windows). Помимо тестов GitHub Actions на Windows/Python 3.11 запускает `compileall` и `ruff check . --select F,E9`, поэтому синтаксические ошибки и неопределённые имена не проходят CI.
 
 ## MCP-сервер
 

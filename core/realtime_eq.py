@@ -7,12 +7,14 @@ from pedalboard import (
     Compressor,
     Gain,
     HighShelfFilter,
-    Limiter,
     LowShelfFilter,
+    NoiseGate,
     PeakFilter,
     Pedalboard,
     Reverb,
 )
+from core.denoise import estimate_noise_profile, reduce_noise
+from core.limiter import peak_limit
 from shared.audio_io import load_audio, write_audio
 
 
@@ -75,7 +77,33 @@ class RealtimeEQ:
                 audio = self._raw.copy()
                 sample_rate = self._sr
 
+            # Noise reduction runs first and outside the pedalboard, exactly
+            # like core.restorer.process(). Without it the preview sounds
+            # different from the file the user exports.
+            if settings.get("noise_reduction", False):
+                # self._raw is channels-first (channels, samples), which is the
+                # layout the denoiser expects, so no transposition is needed.
+                profile = estimate_noise_profile(audio, sample_rate)
+                if profile.detected:
+                    audio = reduce_noise(
+                        audio,
+                        sample_rate,
+                        profile,
+                        prop_decrease=settings.get("noise_prop", 0.6),
+                    )
+
             board = Pedalboard([])
+            if settings.get("gate_enabled", False):
+                board.append(NoiseGate(
+                    threshold_db=settings.get("gate_threshold", -60),
+                    ratio=settings.get("gate_ratio", 2),
+                    attack_ms=settings.get("gate_attack", 5.0),
+                    release_ms=settings.get("gate_release", 200.0),
+                ))
+            if settings.get("deesser", False):
+                board.append(PeakFilter(
+                    cutoff_frequency_hz=7000, gain_db=-4.0, q=8.0))
+
             for key, freq, cls, kw in [
                 ("eq_bass_gain", 120, LowShelfFilter, {}),
                 ("eq_mid_gain", 1000, PeakFilter, {"q": 1.0}),
@@ -106,11 +134,16 @@ class RealtimeEQ:
                     dry_level=1.0 - reverb_wet,
                 ))
 
-            limiter_threshold = settings.get("limiter_threshold", -0.5)
-            if limiter_threshold < 0:
-                board.append(Limiter(threshold_db=limiter_threshold, release_ms=80))
-
             processed = board(audio, sample_rate)
+
+            # Same transparent limiter as the export: pedalboard's Limiter
+            # normalises material up to its threshold, which would make the
+            # preview louder than the file the user gets.
+            limiter_threshold = settings.get("limiter_threshold", -0.5)
+            if limiter_threshold < 0 and processed.size:
+                processed = peak_limit(processed, sample_rate,
+                                       limiter_threshold)
+
             peak = float(np.max(np.abs(processed))) if processed.size else 0.0
             if peak > 1.0:
                 processed = processed / peak * 0.95
