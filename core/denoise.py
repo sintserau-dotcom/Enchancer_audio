@@ -330,8 +330,13 @@ def _noise_db_per_bin(profile, n_fft):
 _GATE_BLOCK_FRAMES = 256
 
 
-def _gate_channel(profile, signal, n_fft, strength):
+def _gate_channel(profile, signal, n_fft, strength, mask=None):
     """Apply the soft spectral gate to one channel, in bounded memory.
+
+    ``mask`` optionally holds, for every cell, how much of the gate may be
+    applied there (1 = fully, 0 = leave untouched). It lets a caller restrict
+    the gate to cells where several independent tests agree that the content is
+    noise, instead of trusting the level test alone. ``None`` means "everywhere".
 
     Two arrays used to be sized to the whole recording: the stacked frames (for
     a 5-minute stereo file that meant ~420 MB of float64 spectra) and the
@@ -380,6 +385,10 @@ def _gate_channel(profile, signal, n_fft, strength):
         # 0 below the threshold (pure noise), 1 at threshold + _OVER_DB (signal).
         above = np.clip((level_db - threshold) / _OVER_DB, 0.0, 1.0)
         gain_db = -_MAX_ATTENUATION_DB * strength * (1.0 - above)
+        if mask is not None:
+            # mask is (freq_bins, time_frames); the block here is frames-first.
+            block_mask = mask[:, first:last].T
+            gain_db = gain_db * block_mask
         attenuated = spectrum * 10.0 ** (gain_db / 20.0)
         blocks = np.fft.irfft(attenuated, n=n_fft, axis=1) * frame_window
 
@@ -412,12 +421,14 @@ def _gate_channel(profile, signal, n_fft, strength):
     return result[:length]
 
 
-def reduce_noise(audio, sample_rate, profile, prop_decrease=0.6):
+def reduce_noise(audio, sample_rate, profile, prop_decrease=0.6, mask=None):
     """Attenuate the profiled noise floor with a soft spectral gate.
 
     ``prop_decrease`` scales how far bins that look like noise are pushed down
-    (0 = nothing, 1 = the full 40 dB ceiling). Returns channels-first float32
-    audio with the same shape as ``audio``.
+    (0 = nothing, 1 = the full 40 dB ceiling). ``mask`` optionally restricts the
+    gate per time-frequency cell (see :func:`_gate_channel`); the
+    ``use_confidence`` path in the GUI builds it from ``core.confidence``.
+    Returns channels-first float32 audio with the same shape as ``audio``.
     """
     if not isinstance(profile, NoiseProfile) or not profile.detected:
         raise ValueError("reduce_noise requires a detected noise profile")
@@ -460,5 +471,5 @@ def reduce_noise(audio, sample_rate, profile, prop_decrease=0.6):
                 dynamic_range_db=profile.dynamic_range_db,
                 coverage=profile.coverage,
             )
-        processed[channel] = _gate_channel(single, data[channel], n_fft, strength)
+        processed[channel] = _gate_channel(single, data[channel], n_fft, strength, mask)
     return processed
