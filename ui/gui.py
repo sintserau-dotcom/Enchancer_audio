@@ -33,11 +33,13 @@ except Exception:
 from ui.theme import Theme
 from ui.tooltip import ToolTip
 from ui.menubar import build_menubar, bind_shortcuts, shortcut_text
+from ui.dnd import install as install_dnd, reason_unavailable as dnd_unavailable
 
 from app.presets import get_preset, preset_names
 from app.settings import (DEFAULTS, MAX_RECENT_FILES, SettingsStore,
                           default_settings_path, sanitize as sanitize_settings)
 from core.analyzer import TrackAnalyzer
+from core.cancel import CancelToken, Cancelled
 from core.auto_master import auto_master
 from core.restorer import AudioRestorer
 from core.realtime_eq import RealtimeEQ
@@ -189,6 +191,8 @@ class AudioEnhancerGUI:
 
         # ── Realtime EQ ──
         self.progress_labels = {}
+        # Cancel tokens let a long run be stopped without killing the app.
+        self._cancel_tokens = {}
         self._rteq = RealtimeEQ()
         self._rteq_playing = False
         self._rteq_play_id = 0
@@ -211,6 +215,7 @@ class AudioEnhancerGUI:
         self._build_ui()
         self._rebuild_menubar()
         self._install_shortcuts()
+        self._install_drag_and_drop()
         # Restore the tab the user was on, so a restart continues the workflow.
         try:
             saved_tab = int(self._settings.get("active_tab", 0))
@@ -223,6 +228,27 @@ class AudioEnhancerGUI:
         self.root.protocol("WM_DELETE_WINDOW", self._on_close)
         self.root.after(20, self._process_ui_queue)
 
+    def _install_drag_and_drop(self):
+        """Accept a dropped audio file; stay usable when TkDND is missing."""
+        dropped = install_dnd(
+            self.root, self._on_file_dropped,
+            accept=lambda path: os.path.splitext(path)[1].lower() in
+            tuple(ext.replace("*", "") for ext in AUDIO_EXTENSIONS))
+        self._dnd_enabled = dropped
+        if not dropped:
+            LOGGER.info("Drag and drop unavailable: %s", dnd_unavailable())
+
+    def _on_file_dropped(self, path):
+        """Handle a file dropped anywhere on the window."""
+        if not os.path.exists(path):
+            self._status(f"Файл не найден: {path}", Theme.DANGER)
+            return
+        self.input_path.set(path)
+        self.output_path.set(os.path.splitext(path)[0] + "_restored.wav")
+        self._remember_recent(path)
+        self._status(f"Загружен: {os.path.basename(path)} — вкладка «Восстановление»",
+                     Theme.SUCCESS)
+
     def _install_shortcuts(self):
         """Bind keyboard accelerators listed in ``ui.menubar.SHORTCUTS``."""
         commands = {
@@ -232,6 +258,7 @@ class AudioEnhancerGUI:
             "<Control-z>": self._reset_current_tab,
             "<Control-comma>": lambda: self._open_folder(
                 default_settings_path().parent, "настроек"),
+            "<Control-0>": self._reset_plot_zoom,
             "<Control-q>": self._on_close,
             "<F1>": self._show_shortcuts,
             "<F5>": self._refresh_system_check,
@@ -430,6 +457,7 @@ class AudioEnhancerGUI:
             "save": self._save_current_tab,
             "reset": self._reset_current_tab,
             "clear_recent": self._clear_recent,
+            "reset_zoom": self._reset_plot_zoom,
             "system_check": self._refresh_system_check,
             "open_config": lambda: self._open_folder(
                 default_settings_path().parent, "настроек"),
@@ -537,6 +565,10 @@ class AudioEnhancerGUI:
 
     def _on_close(self):
         self._closing = True
+        # Long workers (Demucs) must be told to stop before Tk goes away: they
+        # would otherwise keep checking checkpoints against a destroyed root.
+        for token in list(self._cancel_tokens.values()):
+            token.cancel("Окно закрыто")
         self._invalidate_playback()
         self._rteq.cleanup()
         # Save last, so a slow shutdown still stores what the user set.
@@ -1564,8 +1596,67 @@ class AudioEnhancerGUI:
         self.fig.tight_layout(pad=2)
         cv = FigureCanvasTkAgg(self.fig, master=self.vis_frame)
         cv.draw()
-        cv.get_tk_widget().pack(fill=tk.BOTH, expand=True)
+        widget = cv.get_tk_widget()
+        widget.pack(fill=tk.BOTH, expand=True)
+        # Matplotlib embeds its own canvas, so the wheel events never reach the
+        # Tk shortcuts. Bind them on the canvas widget and redraw just the plot.
+        widget.bind("<Control-MouseWheel>", self._zoom_plot)
+        widget.bind("<Control-Button-4>", lambda e: self._zoom_plot(e, +1))
+        widget.bind("<Control-Button-5>", lambda e: self._zoom_plot(e, -1))
         self._canvas = cv
+        self._plot_zoom = 1.0
+
+    def _zoom_plot(self, event=None, direction=0):
+        """Zoom both plots horizontally with Ctrl+wheel.
+
+        Long recordings make the waveform unreadable; the alternative was
+        exporting the PNG and zooming elsewhere. The zoom is a pure redraw of
+        the stored data, so it never re-runs the analysis.
+        """
+        if not HAS_MPL or not hasattr(self, "ax_w"):
+            return "break"
+        if direction == 0:
+            delta = getattr(event, "delta", 0)
+            # Windows reports multiples of 120, X11 reports +-1.
+            direction = 1 if delta > 0 else (-1 if delta < 0 else 0)
+        if direction == 0:
+            return "break"
+
+        # Wheel up means "closer": the visible span shrinks, and the zoom level
+        # (span relative to the full view) grows. Past the full view there is
+        # nothing left to show, so zooming out at 1.0 must do nothing at all
+        # instead of pushing the axes outside the data.
+        current = getattr(self, "_plot_zoom", 1.0)
+        factor = 1 / 1.25 if direction > 0 else 1.25
+        zoom = max(1.0, min(50.0, current / factor))
+        if abs(zoom - current) < 1e-9:
+            return "break"
+        self._plot_zoom = zoom
+
+        for ax in (self.ax_w, self.ax_s):
+            left, right = ax.get_xlim()
+            centre = (left + right) / 2
+            span = (right - left) * factor
+            ax.set_xlim(centre - span / 2, centre + span / 2)
+        try:
+            self._canvas.draw_idle()
+        except Exception:
+            LOGGER.debug("Plot redraw failed", exc_info=True)
+        return "break"
+
+    def _reset_plot_zoom(self):
+        """Return the plots to the full view (Ctrl+0)."""
+        if not HAS_MPL or not hasattr(self, "ax_w"):
+            self._status("График ещё не построен", Theme.WARN)
+            return
+        self._plot_zoom = 1.0
+        self.ax_w.autoscale()
+        self.ax_s.autoscale()
+        try:
+            self._canvas.draw_idle()
+        except Exception:
+            LOGGER.debug("Plot redraw failed", exc_info=True)
+        self._status("Масштаб графика сброшен", Theme.FG_DIM)
 
     # ═══════════════════════════════════════════
     #  TAB 4 — AI СТЕМЫ
@@ -1617,11 +1708,18 @@ class AudioEnhancerGUI:
             rb.pack(anchor=tk.W, pady=2)
             ToolTip(rb, tip)
 
-        # Кнопка
-        self.ai_btn = ttk.Button(c, text="🤖  Разделить трек",
+        # Кнопки
+        ai_btns = ttk.Frame(c)
+        ai_btns.pack(pady=10)
+        self.ai_btn = ttk.Button(ai_btns, text="🤖  Разделить трек",
                                  command=self._do_ai, width=20)
-        self.ai_btn.pack(pady=10)
+        self.ai_btn.pack(side=tk.LEFT, padx=4)
         ToolTip(self.ai_btn, "CPU: 5-15 мин, GPU: 1-3 мин")
+        self.ai_stop_btn = ttk.Button(ai_btns, text="⏹ Отменить", width=14,
+                                      command=self._cancel_ai, state=tk.DISABLED)
+        self.ai_stop_btn.pack(side=tk.LEFT, padx=4)
+        ToolTip(self.ai_stop_btn,
+                "Остановить разделение. Недописанные стемы будут удалены.")
         self.ai_pb = ttk.Progressbar(c, mode="indeterminate")
         ttk.Label(c, text=dev_text, foreground=dev_color,
                   font=('Segoe UI', 9)).pack(anchor=tk.W, pady=(0, 8))
@@ -2430,11 +2528,25 @@ class AudioEnhancerGUI:
         model = self.ai_model_var.get()
         if not self._begin_task("ai"):
             return
+        token = CancelToken()
+        self._cancel_tokens["ai"] = token
+        self._ui(self.ai_stop_btn.config, state=tk.NORMAL)
         threading.Thread(
-            target=self._t_ai, args=(ai_in, ai_out, model), daemon=True
+            target=self._t_ai, args=(ai_in, ai_out, model, token), daemon=True
         ).start()
 
-    def _t_ai(self, ai_in, ai_out, model):
+    def _cancel_ai(self):
+        """Ask the separation thread to stop at its next checkpoint."""
+        token = self._cancel_tokens.get("ai")
+        if token is None or token.cancelled:
+            return
+        token.cancel()
+        self._ui(self.ai_stop_btn.config, state=tk.DISABLED)
+        self._ui(self._log, "⏹ Запрошена отмена — ждём текущего шага…")
+        self._status("Отмена разделения…", Theme.WARN)
+
+    def _t_ai(self, ai_in, ai_out, model, token=None):
+        token = token or CancelToken()
         try:
             self._ui(self.ai_btn.config, state=tk.DISABLED)
             self._ui(self._show_pb, self.ai_pb)
@@ -2445,10 +2557,15 @@ class AudioEnhancerGUI:
 
             result = AIStemSeparator(ai_in, ai_out).separate(
                 model_name=model,
-                log_cb=lambda msg: self._ui(self._log, msg))
+                log_cb=lambda msg: self._ui(self._log, msg),
+                cancel=token)
 
             self._status("Разделение завершено ✓", Theme.SUCCESS)
             self._ui(messagebox.showinfo, "Готово", f"Файлы:\n{result}")
+        except Cancelled:
+            # A deliberate stop is not an error: report it as an outcome.
+            self._ui(self._log, "\n⏹ Разделение отменено пользователем.")
+            self._status("Разделение отменено", Theme.WARN)
         except Exception as e:
             err = str(e)
             LOGGER.exception("AI separation failed")
@@ -2456,6 +2573,8 @@ class AudioEnhancerGUI:
             self._status("Ошибка AI — см. лог", Theme.DANGER)
         finally:
             self._end_task("ai")
+            self._cancel_tokens.pop("ai", None)
+            self._ui(self.ai_stop_btn.config, state=tk.DISABLED)
             self._ui(self._hide_pb, self.ai_pb)
             self._ui(self.ai_btn.config, state=tk.NORMAL)
 

@@ -7,6 +7,9 @@ pygame-ce>=2.5,<3
 pyloudnorm>=0.1.1,<0.3
 scipy>=1.11,<2
 soundfile>=0.12,<1
+# Optional: enables drag-and-drop of files onto the window (ui/dnd.py). The app
+# runs without it and says so in the log instead of failing.
+tkinterdnd2>=0.4,<1
 # Torch is the one dependency whose exact build matters (CPU vs CUDA wheel) and
 # whose resolution is slow to change. The range below is the one this project is
 # tested against; see docs/INSTALLATION.md for pinning a CUDA build.

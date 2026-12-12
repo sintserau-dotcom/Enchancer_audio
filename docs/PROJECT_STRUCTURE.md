@@ -22,6 +22,7 @@
 
 - [`restorer.py`](../core/restorer.py) — восстановление и DSP-цепочка, `noise_report` о применённом шумоподавлении;
 - [`denoise.py`](../core/denoise.py) — профиль шума по тихим участкам и мягкий спектральный гейт (собственная реализация на `numpy`, без `noisereduce`): `NoiseProfile` (хранит отдельные кадры тихих участков), `estimate_noise_profile`, `reduce_noise`, «плоскость» спектра в полосе 300–6000 Гц;
+- [`cancel.py`](../core/cancel.py) — кооперативная отмена долгих задач (`CancelToken`, `Cancelled`), используется разделением стемов;
 - [`limiter.py`](../core/limiter.py) — прозрачный пиковый лимитер `peak_limit`: общая для каналов огибающая, материал ниже порога проходит с усилением 1.0 (замена `pedalboard.Limiter`, который поднимал уровень до порога);
 - [`analyzer.py`](../core/analyzer.py) — спектр, громкость и эвристические рекомендации;
 - [`auto_master.py`](../core/auto_master.py) — gain-only LUFS-нормализация с 4× true-peak ceiling;
@@ -43,7 +44,9 @@
 
 - [`gui.py`](../ui/gui.py) — GUI и запуск фоновых задач;
 - [`theme.py`](../ui/theme.py) — стили;
-- [`tooltip.py`](../ui/tooltip.py) — подсказки.
+- [`tooltip.py`](../ui/tooltip.py) — подсказки;
+- [`menubar.py`](../ui/menubar.py) — меню и горячие клавиши;
+- [`dnd.py`](../ui/dnd.py) — необязательное перетаскивание файлов (tkinterdnd2).
 
 ## `tests/`
 
@@ -56,6 +59,7 @@
 - [`test_denoise_and_balance.py`](../tests/test_denoise_and_balance.py) — снижение шумового порога без потери сигнала, мягкость гейта, монотонность ползунка силы, тональный баланс и дизеринг;
 - [`test_limiter_and_preview.py`](../tests/test_limiter_and_preview.py) — прозрачность лимитера, сохранение стереообраза, независимость гейта от частоты дискретизации и совпадение превью с экспортом;
 - [`test_ui_fixes.py`](../tests/test_ui_fixes.py) — нейтральная оценка громкости, единый фильтр диалогов, сообщение для `.m4a` и подбор размера окна;
+- [`test_cancel_and_dnd.py`](../tests/test_cancel_and_dnd.py) — отмена разделения, очистка недописанных стемов, разбор путей при перетаскивании и зум графиков;
 - [`test_settings_and_presets.py`](../tests/test_settings_and_presets.py) — сохранение и восстановление настроек, устойчивость к повреждённому файлу, диапазоны пресетов, горячие клавиши и DPI.
 
-Всего 121 тест, один GUI-тест пропускается вне Windows. Временные тестовые файлы, логи, стемы и экспорты исключены через [`.gitignore`](../.gitignore).
+Всего 148 тестов, два GUI-теста пропускаются вне Windows. Временные тестовые файлы, логи, стемы и экспорты исключены через [`.gitignore`](../.gitignore).

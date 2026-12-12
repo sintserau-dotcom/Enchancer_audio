@@ -52,7 +52,7 @@ python -m pip install -r requirements-test.txt
 python -m unittest discover -s tests -v
 ```
 
-Набор содержит 121 тест; один GUI-тест пропускается вне Windows. Отдельно можно проверить синтаксис и неопределённые имена так же, как это делает CI:
+Набор содержит 148 тестов; два GUI-теста пропускаются вне Windows. Отдельно можно проверить синтаксис и неопределённые имена так же, как это делает CI:
 
 ```powershell
 python -m pip install ruff
