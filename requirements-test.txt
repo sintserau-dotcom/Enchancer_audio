@@ -7,3 +7,5 @@ pedalboard==0.9.26
 pyloudnorm==0.2.0
 scipy==1.17.1
 soundfile==0.14.0
+# Installs the optional MCP SDK so the server registration test runs in CI.
+-r requirements-mcp.txt
