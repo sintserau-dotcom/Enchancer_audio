@@ -42,6 +42,7 @@ from core.analyzer import TrackAnalyzer
 from core.cancel import CancelToken, Cancelled
 from core.confidence import (analyse_confidence, CELL_NOISE, CELL_SIGNAL,
                              CELL_UNCERTAIN)
+from core.room import measure_room, reduce_reverb
 from core.auto_master import auto_master
 from core.restorer import AudioRestorer
 from core.realtime_eq import RealtimeEQ
@@ -466,6 +467,7 @@ class AudioEnhancerGUI:
             "clear_recent": self._clear_recent,
             "reset_zoom": self._reset_plot_zoom,
             "confidence_map": self._show_confidence_map,
+            "room": self._show_room_tool,
             "system_check": self._refresh_system_check,
             "open_config": lambda: self._open_folder(
                 default_settings_path().parent, "настроек"),
@@ -3116,6 +3118,110 @@ class AudioEnhancerGUI:
         canvas = FigureCanvasTkAgg(fig, master=plot_frame)
         canvas.draw()
         canvas.get_tk_widget().pack(fill=tk.BOTH, expand=True)
+
+    # ── Комната ───────────────────────────────
+    def _show_room_tool(self):
+        """Measure the room and offer to shorten its tail.
+
+        The measurement runs first and is always shown, even when nothing will
+        be changed: "your room is 0.5 s" is useful on its own, and "we could not
+        prove a room" is better than silently reverting nothing.
+        """
+        path = self.analyze_path.get() or self.input_path.get()
+        if not path or not os.path.exists(path):
+            messagebox.showwarning("Комната", "Сначала выберите файл для анализа")
+            return
+        if not self._begin_task("room"):
+            return
+        win = tk.Toplevel(self.root)
+        win.title("Комната — измерение и удаление эха")
+        win.geometry("620x400")
+        win.configure(bg=Theme.BG)
+        text = ttk.Label(win, text="Измеряю послезвучие…", style="Hint.TLabel",
+                         wraplength=580, justify=tk.LEFT)
+        text.pack(fill=tk.X, padx=14, pady=(14, 6))
+        result_frame = ttk.Frame(win)
+        result_frame.pack(fill=tk.BOTH, expand=True, padx=14, pady=6)
+        state = {"audio": None, "sr": None, "profile": None}
+
+        def worker():
+            try:
+                audio, sr = load_audio(path, sr=None, mono=False, duration=30)
+                if audio.ndim == 1:
+                    audio = audio[np.newaxis, :]
+                profile = measure_room(audio, sr)
+                state.update(audio=audio, sr=sr, profile=profile)
+                self._ui(self._render_room, text, result_frame, profile, apply_btn)
+            except Exception as exc:
+                LOGGER.exception("Room measurement failed")
+                self._ui(messagebox.showerror, "Комната", str(exc))
+                self._ui(win.destroy)
+            finally:
+                self._end_task("room")
+
+        def apply():
+            if state["profile"] is None or not state["profile"].usable:
+                messagebox.showinfo("Комната", "Измерение не подтверждено — менять звук нельзя")
+                return
+            out = os.path.splitext(path)[0] + "_dereverb.wav"
+            out = filedialog.asksaveasfilename(
+                title="Сохранить без эха", defaultextension=".wav",
+                initialfile=os.path.basename(out),
+                filetypes=[("WAV", "*.wav")])
+            if not out:
+                return
+            if not self._begin_task("room_apply"):
+                return
+
+            def run():
+                try:
+                    full, sr = load_audio(path, sr=None, mono=False)
+                    if full.ndim == 1:
+                        full = full[np.newaxis, :]
+                    cleaned = reduce_reverb(full, sr, state["profile"], 0.6)
+                    write_audio(out, cleaned, sr, subtype="PCM_24",
+                                channels_first=True, dither=True)
+                    self._status(f"Сохранено без эха: {os.path.basename(out)}",
+                                 Theme.SUCCESS)
+                    self._ui(messagebox.showinfo, "Готово", f"Сохранено:\n{out}")
+                except Exception as exc:
+                    LOGGER.exception("Dereverb failed")
+                    self._ui(messagebox.showerror, "Ошибка", str(exc))
+                finally:
+                    self._end_task("room_apply")
+
+            threading.Thread(target=run, daemon=True).start()
+
+        buttons = ttk.Frame(win)
+        buttons.pack(fill=tk.X, padx=14, pady=(0, 12))
+        apply_btn = ttk.Button(buttons, text="Применить и сохранить", command=apply,
+                               state=tk.DISABLED)
+        apply_btn.pack(side=tk.LEFT)
+        ttk.Button(buttons, text="Закрыть", command=win.destroy).pack(side=tk.RIGHT)
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _render_room(self, text, result_frame, profile, apply_btn):
+        if not text.winfo_exists():
+            return
+        lines = [profile.describe()]
+        if profile.usable:
+            bands = " · ".join(
+                f"{int(profile.band_edges_hz[index])}-{int(profile.band_edges_hz[index + 1])} Гц: "
+                f"{value * 1000:.0f} мс"
+                for index, value in enumerate(profile.rt60_by_band)
+                if np.isfinite(value))
+            lines.append(f"По полосам: {bands}")
+            lines.append(
+                "Измерение подтверждено: полосы согласны, есть настоящие атаки. "
+                "Можно сократить хвост — прямой звук при этом не трогается.")
+        else:
+            lines.append(
+                "Звук изменяться не будет: без подтверждённого измерения любая "
+                "правка была бы догадкой.")
+        text.config(text="\n\n".join(lines))
+        if apply_btn is not None and profile.usable:
+            apply_btn.config(state=tk.NORMAL)
 
     def _del_placeholder(self):
         pass
