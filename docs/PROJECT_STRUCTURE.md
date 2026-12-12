@@ -6,7 +6,8 @@
 - [`system_check.py`](../system_check.py) — CLI-проверка окружения;
 - [`mcp_server.py`](../mcp_server.py) — необязательный MCP-сервер по stdio;
 - [`run.bat`](../run.bat) и [`start.ps1`](../start.ps1) — установка зависимостей и запуск GUI;
-- [`requirements.txt`](../requirements.txt) — ограничения версий runtime-зависимостей;
+- [`requirements.txt`](../requirements.txt) — ограничения версий обязательных runtime-зависимостей;
+- [`requirements-extras.txt`](../requirements-extras.txt) — необязательные пакеты (перетаскивание файлов); их сбой не мешает запуску;
 - [`requirements-mcp.txt`](../requirements-mcp.txt) — зависимости MCP-сервера и DSP-восстановления без GUI, Demucs и Torch;
 - [`requirements-test.txt`](../requirements-test.txt) — версии для core- и MCP-тестов;
 - [`CHANGELOG.md`](../CHANGELOG.md) — заметки к релизам;
@@ -62,4 +63,4 @@
 - [`test_cancel_and_dnd.py`](../tests/test_cancel_and_dnd.py) — отмена разделения, очистка недописанных стемов, разбор путей при перетаскивании и зум графиков;
 - [`test_settings_and_presets.py`](../tests/test_settings_and_presets.py) — сохранение и восстановление настроек, устойчивость к повреждённому файлу, диапазоны пресетов, горячие клавиши и DPI.
 
-Всего 148 тестов, два GUI-теста пропускаются вне Windows. Временные тестовые файлы, логи, стемы и экспорты исключены через [`.gitignore`](../.gitignore).
+Всего 152 теста, два GUI-теста пропускаются вне Windows. Временные тестовые файлы, логи, стемы и экспорты исключены через [`.gitignore`](../.gitignore).

@@ -1,0 +1,8 @@
+# Optional extras: everything here is nice to have and nothing here may stop the
+# app from starting. run.bat installs this file separately and only warns when
+# an install fails, so a missing wheel or an offline machine still gets a
+# working application.
+#
+# Enables dropping files onto the window (ui/dnd.py). Without it the app runs
+# exactly as before and says why in the log.
+tkinterdnd2>=0.4,<1

@@ -236,7 +236,12 @@ class AudioEnhancerGUI:
             tuple(ext.replace("*", "") for ext in AUDIO_EXTENSIONS))
         self._dnd_enabled = dropped
         if not dropped:
-            LOGGER.info("Drag and drop unavailable: %s", dnd_unavailable())
+            reason = dnd_unavailable()
+            LOGGER.info("Drag and drop unavailable: %s", reason)
+            # The log is not something a user reads, and a missing drop target
+            # is confusing when every other app has one, so say it once in the
+            # status bar instead of staying silent.
+            self._status("Перетаскивание файлов недоступно — см. лог", Theme.WARN)
 
     def _on_file_dropped(self, path):
         """Handle a file dropped anywhere on the window."""
