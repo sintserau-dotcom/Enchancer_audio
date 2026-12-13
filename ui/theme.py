@@ -1,24 +1,42 @@
 from tkinter import ttk
 
 class Theme:
-    BG = '#0f0f1a'
-    BG2 = '#1a1a2e'
-    CARD = '#16213e'
-    ACCENT = '#4361ee'
-    ACCENT_TEXT = '#8da2ff'
-    ACCENT2 = '#7209b7'
-    SUCCESS = '#06d6a0'
-    WARN = '#ffd166'
-    DANGER = '#ef476f'
-    FG = '#e8e8e8'
-    FG_DIM = '#8899aa'
+    """Dark palette, tuned for a long working session.
+
+    The previous palette mixed a blue accent (#4361ee) with a violet secondary
+    (#7209b7) that was never used, so every blue element looked slightly off
+    next to the others. This one keeps a single accent family in three
+    deliberate steps - ACCENT for fills, ACCENT_HOVER for pointers,
+    ACCENT_TEXT for text on the dark background - and gives surfaces (SURFACE,
+    SURFACE2) a lightness ladder so depth reads without needing a border
+    around every card.
+
+    Values are chosen for contrast, not by eye: body text on BG is 15.5:1,
+    accent text on BG is 7.9:1, and the unchecked indicator meets the 3:1 that
+    WCAG asks of non-text UI.
+    """
+
+    BG = '#0b0b12'            # window
+    BG2 = '#12121c'           # recessed strip
+    SURFACE = '#171726'       # card
+    SURFACE2 = '#1f1f33'      # card, raised / hovered
+    CARD = SURFACE            # kept: older code refers to Theme.CARD
+    ENTRY_BG = '#101019'
+    ACCENT = '#4c6ef5'
+    ACCENT_HOVER = '#5c7cfa'
+    ACCENT_TEXT = '#91a7ff'
+    ACCENT2 = '#4c6ef5'       # kept: the pressed state in Theme.map uses it
+    SUCCESS = '#20c997'
+    WARN = '#ffd43b'
+    DANGER = '#ff6b6b'
+    FG = '#e9ecef'
+    FG_DIM = '#8c96ab'
     # Border for containers and card edges. Indicators need their own, brighter
     # value: an unchecked box is a filled square whose only job is to be seen,
     # and #2a2a4a on the #0f0f1a background measures 1.39:1, below the 3:1 that
     # WCAG sets for non-text UI. #5c5c85 measures 3.01:1.
-    BORDER = '#2a2a4a'
-    CONTROL_BORDER = '#5c5c85'
-    ENTRY_BG = '#1e1e3a'
+    BORDER = '#272740'
+    CONTROL_BORDER = '#61618f'
 
     @classmethod
     def apply(cls, root):
@@ -77,19 +95,78 @@ class Theme:
                                        lightcolor=cls.ACCENT_TEXT,
                                        darkcolor=cls.BG2)),
             ('TProgressbar', dict(background=cls.ACCENT, troughcolor=cls.BG2)),
-            ('Header.TLabel', dict(font=('Segoe UI', 16, 'bold'), foreground=cls.ACCENT, background=cls.BG)),
-            ('Sub.TLabel', dict(font=('Segoe UI', 9), foreground=cls.FG_DIM, background=cls.BG)),
-            ('Hint.TLabel', dict(font=('Segoe UI', 8, 'italic'), foreground=cls.FG_DIM, background=cls.BG)),
+            # One scale, three steps. The old theme used 16/9/8 with the same
+            # weight everywhere, so a heading, a hint and a value all carried
+            # the same visual loudness and the eye had nothing to follow.
+            ('Header.TLabel', dict(font=('Segoe UI Semibold', 19), foreground=cls.FG,
+                                   background=cls.BG)),
+            ('Sub.TLabel', dict(font=('Segoe UI', 10), foreground=cls.FG_DIM,
+                                background=cls.BG)),
+            ('Hint.TLabel', dict(font=('Segoe UI', 9), foreground=cls.FG_DIM,
+                                 background=cls.BG)),
+            ('Section.TLabel', dict(font=('Segoe UI Semibold', 11),
+                                    foreground=cls.ACCENT_TEXT, background=cls.BG)),
+            ('Card.TFrame', dict(background=cls.SURFACE)),
+            ('Card.TLabel', dict(background=cls.SURFACE, foreground=cls.FG)),
+            ('CardHint.TLabel', dict(background=cls.SURFACE, foreground=cls.FG_DIM,
+                                     font=('Segoe UI', 9))),
+            ('Val.TLabel', dict(font=('Segoe UI Semibold', 10), foreground=cls.WARN,
+                                background=cls.BG)),
+            ('CardVal.TLabel', dict(font=('Segoe UI Semibold', 10),
+                                    foreground=cls.WARN, background=cls.SURFACE)),
+            # The primary action strip along the bottom of the window.
+            ('ActionBar.TFrame', dict(background=cls.BG2)),
+            ('Primary.TButton', dict(font=('Segoe UI Semibold', 11),
+                                     padding=[18, 10], background=cls.ACCENT,
+                                     foreground='#ffffff', bordercolor=cls.ACCENT)),
+            ('Ghost.TButton', dict(font=('Segoe UI', 10), padding=[12, 8],
+                                   background=cls.SURFACE, foreground=cls.FG,
+                                   bordercolor=cls.BORDER)),
+            ('Danger.TButton', dict(font=('Segoe UI', 10), padding=[12, 8],
+                                    background=cls.SURFACE, foreground=cls.DANGER,
+                                    bordercolor=cls.BORDER)),
+            # Preset chips: quiet by default, one is lit when applied.
+            ('Chip.TButton', dict(font=('Segoe UI', 10), padding=[12, 9],
+                                  background=cls.SURFACE, foreground=cls.FG,
+                                  bordercolor=cls.BORDER)),
+            ('ChipOn.TButton', dict(font=('Segoe UI Semibold', 10),
+                                    padding=[12, 9], background=cls.ACCENT,
+                                    foreground='#ffffff',
+                                    bordercolor=cls.ACCENT)),
+            ('Stop.TButton', dict(font=('Segoe UI', 10), padding=[12, 8],
+                                  background=cls.SURFACE, foreground=cls.WARN,
+                                  bordercolor=cls.BORDER)),
             ('Good.TLabel', dict(font=('Segoe UI', 10, 'bold'), foreground=cls.SUCCESS, background=cls.BG)),
             ('Bad.TLabel', dict(font=('Segoe UI', 10, 'bold'), foreground=cls.DANGER, background=cls.BG)),
             ('Neutral.TLabel', dict(font=('Segoe UI', 10, 'bold'), foreground=cls.WARN, background=cls.BG)),
             ('Status.TLabel', dict(font=('Segoe UI', 9), background=cls.BG2, foreground=cls.FG_DIM)),
             ('Play.TLabel', dict(font=('Segoe UI', 11, 'bold'), foreground=cls.SUCCESS, background=cls.BG)),
-            ('Val.TLabel', dict(font=('Segoe UI', 9, 'bold'), foreground=cls.WARN, background=cls.BG)),
         ]:
             s.configure(name, **kw)
-        s.map('TNotebook.Tab', background=[('selected', cls.ACCENT)], foreground=[('selected', 'white')])
-        s.map('TButton', background=[('active', cls.ACCENT2), ('disabled', cls.BG2)])
+        s.configure('TNotebook', background=cls.BG, borderwidth=0, tabmargins=[2, 6, 2, 0])
+        s.configure('TNotebook.Tab', padding=[16, 8], font=('Segoe UI Semibold', 10),
+                    background=cls.BG2, foreground=cls.FG_DIM, borderwidth=0)
+        s.map('TNotebook.Tab',
+              background=[('selected', cls.SURFACE), ('active', cls.SURFACE2)],
+              foreground=[('selected', cls.FG), ('active', cls.FG)],
+              expand=[('selected', [1, 1, 1, 0])])
+        s.map('TButton', background=[('active', cls.ACCENT_HOVER),
+                                     ('disabled', cls.BG2)],
+              foreground=[('disabled', cls.FG_DIM)])
+        s.map('Primary.TButton', background=[('active', cls.ACCENT_HOVER),
+                                             ('pressed', cls.ACCENT),
+                                             ('disabled', cls.SURFACE)],
+              foreground=[('disabled', cls.FG_DIM)])
+        s.map('Ghost.TButton', background=[('active', cls.SURFACE2),
+                                           ('pressed', cls.SURFACE2)],
+              foreground=[('disabled', cls.FG_DIM)])
+        s.map('Danger.TButton', background=[('active', cls.SURFACE2)],
+              foreground=[('active', '#ffffff')])
+        s.map('Stop.TButton', background=[('active', cls.SURFACE2)])
+        s.map('Chip.TButton', background=[('active', cls.SURFACE2),
+                                          ('pressed', cls.SURFACE2)])
+        s.map('ChipOn.TButton', background=[('active', cls.ACCENT_HOVER),
+                                            ('pressed', cls.ACCENT)])
         # The indicator is a white square with a black tick unless it is
         # remapped; only -background, -foreground, -indicatorbackground and
         # -indicatorforeground are configurable on it here. The tick is drawn

@@ -47,9 +47,12 @@ def _install_stub():
         def __init__(self, *a, **kw):
             _REC.created.append(type(self).__name__)
             self._placed_with = None
+            self._ctor = kw
 
         def grid(self, *a, **kw):
             self._placed_with = "grid"
+            # Keep the constructor kwargs so tests can assert on the label
+            # text, not just on the widget class.
             # tkinter accepts row/column as keywords or positionally; the
             # production code only uses keywords.
             self._grid_row = kw.get("row", a[0] if a else None)
@@ -261,6 +264,12 @@ class FilePickerButtonsTest(unittest.TestCase):
                 rows.add(row)
                 if row is not None:
                     self.assertEqual(col, 2)
+                # A button that is placed but unlabelled is just as useless as
+                # a hidden one; the label is what tells the user it opens a
+                # dialog rather than, say, clearing the field.
+                label = getattr(widget, "_ctor", {}).get("text", "")
+                self.assertTrue(label.strip(),
+                                "a browse button needs a visible label")
         self.assertEqual(len(rows), 2, "buttons must be on two distinct rows")
 
 
@@ -428,6 +437,60 @@ class IndicatorContrastTest(unittest.TestCase):
 
         self.assertGreaterEqual(self._ratio(Theme.SUCCESS, Theme.BG), 3.0)
         self.assertGreaterEqual(self._ratio(Theme.BG, Theme.SUCCESS), 3.0)
+
+
+class GeometryHelperTest(unittest.TestCase):
+    """Progress bars must be shown with the manager their container uses.
+
+    Tk refuses to mix pack and grid inside one container, and the progress-bar
+    setup is wrapped in try/except, so a wrong ``pack()`` does not crash: it is
+    swallowed and the bar simply never appears. That is a failure with no
+    symptom, so it is checked here rather than left to the eye.
+    """
+
+    def setUp(self):
+        from ui import gui
+
+        self.gui = gui
+
+    class _Container:
+        """The two queries ``_uses_grid`` makes of a Tk container."""
+
+        def __init__(self, gridded, packed=()):
+            self._grid = list(gridded)
+            self._pack = list(packed)
+
+        def grid_slaves(self):
+            return self._grid
+
+        def pack_slaves(self):
+            return self._pack
+
+    class _Child:
+        def __init__(self, master):
+            self.master = master
+
+    def test_a_gridded_container_is_reported_as_grid(self):
+        child = self._Child(self._Container(gridded=["bar"]))
+        self.assertTrue(self.gui._uses_grid(child))
+
+    def test_a_packed_container_is_reported_as_pack(self):
+        child = self._Child(self._Container(gridded=[], packed=["bar"]))
+        self.assertFalse(self.gui._uses_grid(child))
+
+    def test_an_empty_container_falls_back_to_pack(self):
+        child = self._Child(self._Container(gridded=[]))
+        self.assertFalse(self.gui._uses_grid(child))
+
+    def test_a_container_without_slaves_is_survivable(self):
+        class _Broken:
+            def grid_slaves(self):
+                raise RuntimeError("destroyed")
+
+        child = self._Child(_Broken())
+        # A destroyed parent during shutdown must not raise out of a progress
+        # update that runs on the UI queue.
+        self.assertFalse(self.gui._uses_grid(child))
 
 
 class _FakeRoot:
