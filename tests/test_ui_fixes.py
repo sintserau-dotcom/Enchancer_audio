@@ -34,12 +34,22 @@ except Exception:  # pragma: no cover
     class _Var:
         def __init__(self, value=None, master=None, **kw):
             self._v = value
+            self._traces = []
 
         def get(self):
             return self._v
 
         def set(self, value):
             self._v = value
+            for callback in self._traces:
+                callback()
+
+        # Real tkinter variables expose trace_add since Python 3.6; the GUI
+        # enables and disables the noise-gate sliders through it, so the stub
+        # has to provide it or the import-time call fails.
+        def trace_add(self, mode, callback):
+            self._traces.append(lambda *a, **kw: callback(*a, **kw))
+            return "trace"
 
     stub.Tk = _Widget
     stub.TclError = _TclError
