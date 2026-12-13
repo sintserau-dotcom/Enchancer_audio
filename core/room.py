@@ -67,6 +67,9 @@ _BAND_EDGES_HZ = (0.0, 250.0, 500.0, 1000.0, 2000.0, 4000.0, 8000.0, 16000.0)
 _RT60_CALIBRATION_SCALE = 0.86
 # Shortening the decay below this is pointless and starts to sound gated.
 _MIN_TARGET_RT60 = 0.08
+# How many bands must agree before a measurement may be trusted. Two thirds:
+# with seven octave bands, one or two failures are tolerated, a half is not.
+_MIN_BAND_AGREEMENT = 2.0 / 3.0
 
 
 @dataclass(frozen=True)
@@ -369,11 +372,19 @@ def measure_room(audio, sample_rate, max_seconds: Optional[float] = 30.0) -> Roo
     typical_rt60 = float(np.median(measured))
     typical_tail = float(np.median(tail_ratios)) if tail_ratios else 0.0
     # Agreement between bands is the real evidence: a room decays similarly in
-    # neighbouring octaves, so unanimous bands mean a room was measured rather
-    # than an artefact. In the calibration this matched 0.39-0.41 s across bands
-    # for a 0.40 s room and 0.77-0.84 for a 0.80 s room.
-    spread = float(np.std(measured) / max(typical_rt60, 1e-6))
-    density = float(np.clip(1.0 - spread, 0.0, 1.0))
+    # neighbouring octaves, so bands that agree mean a room was measured rather
+    # than an artefact of the material.
+    #
+    # The share of bands within a quarter of the median is what gets measured,
+    # not the standard deviation. The first version used np.std and was wrong in
+    # two ways at once: it deviated around the *mean* while the comment claimed
+    # the median, and it let half the bands collapse to the 0.02 s floor while
+    # the density still read 0.52 - accepted as a confident room. On the same
+    # input the share of agreeing bands reads 0.57, which the 2/3 threshold
+    # below rejects, and a genuinely clean room still reads 1.00.
+    tolerance = 0.25
+    inside = np.abs(measured - typical_rt60) / max(typical_rt60, 1e-6) <= tolerance
+    density = float(np.clip(inside.mean(), 0.0, 1.0))
 
     if typical_rt60 < _MIN_RT60:
         verdict = ROOM_DRY
@@ -383,7 +394,7 @@ def measure_room(audio, sample_rate, max_seconds: Optional[float] = 30.0) -> Roo
         verdict = ROOM_UNKNOWN
         confidence = 0.0
         reason = "спад измерен только в части полос"
-    elif density < 0.5:
+    elif density < _MIN_BAND_AGREEMENT:
         verdict = ROOM_UNKNOWN
         confidence = density
         reason = "полосы не согласны — скорее всего измерен не хвост, а материал"

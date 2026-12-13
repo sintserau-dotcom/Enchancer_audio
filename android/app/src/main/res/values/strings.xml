@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Enchancer Audio</string>
+    <string name="pick_file">Выбрать запись</string>
+    <string name="measure">Измерить комнату</string>
+    <string name="apply">Убрать эхо</string>
+    <string name="idle">Выберите запись — измерю комнату по ней самой, без свипа и второго микрофона.</string>
+    <string name="measuring">Измеряю комнату…</string>
+    <string name="processing">Убираю эхо…</string>
+    <string name="need_measurement">Сначала измерьте комнату.</string>
+    <string name="not_proven">Измерение не подтверждено — звук не будет изменён.</string>
+    <string name="saved">Сохранено: %1$s</string>
+</resources>

@@ -71,4 +71,12 @@
 - [`test_cancel_and_dnd.py`](../tests/test_cancel_and_dnd.py) — отмена разделения, очистка недописанных стемов, разбор путей при перетаскивании и зум графиков;
 - [`test_settings_and_presets.py`](../tests/test_settings_and_presets.py) — сохранение и восстановление настроек, устойчивость к повреждённому файлу, диапазоны пресетов, горячие клавиши и DPI.
 
-Всего 211 тестов, два GUI-теста пропускаются вне Windows. Временные тестовые файлы, логи, стемы и экспорты исключены через [`.gitignore`](../.gitignore).
+Всего 212 тестов, два GUI-теста пропускаются вне Windows. Временные тестовые файлы, логи, стемы и экспорты исключены через [`.gitignore`](../.gitignore).
+
+## Android
+
+- [`android/`](../android/) — приложение для телефона. Перенесённые на Kotlin измерения (`Room.kt`, `Limiter.kt`, `Resampler.kt`, `Fft.kt`), чтение и запись WAV, экран из трёх кнопок;
+- [`android/reference/`](../android/reference/) — Python-эталон: детерминированные сигналы и генератор `reference.json`, с которым сверяется Kotlin;
+- [`android/app/src/test/resources/reference.json`](../android/app/src/test/resources/reference.json) — создаётся скриптом, руками не правится; CI падает, если файл устарел.
+
+Подробности, ограничения и сборка — [`docs/ANDROID.md`](./ANDROID.md).

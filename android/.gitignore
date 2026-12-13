@@ -1,0 +1,7 @@
+# Android build output never belongs in the repository.
+.gradle/
+build/
+local.properties
+*.iml
+.idea/
+captures/
