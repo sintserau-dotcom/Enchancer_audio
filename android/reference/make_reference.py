@@ -121,7 +121,19 @@ def main():
 
     target = ROOT / "android" / "app" / "src" / "test" / "resources" / "reference.json"
     target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_text(json.dumps(reference, indent=2, ensure_ascii=False) + "\n",
+    # The room sections are produced by make_wet.py, which needs the base data
+    # from here. Regenerating the base must not silently drop them: the CI check
+    # compares the file after running both scripts, and dropping a section would
+    # look like an unrelated change.
+    if target.exists():
+        try:
+            existing = json.loads(target.read_text(encoding="utf-8"))
+            for key in ("room", "room_speech_dry", "room_wet"):
+                if key in existing:
+                    reference[key] = existing[key]
+        except json.JSONDecodeError:
+            pass
+    target.write_text(json.dumps(reference, indent=2, ensure_ascii=False, sort_keys=True) + "\n",
                       encoding="utf-8")
     print(f"written: {target}")
     print(f"  {len(reference['resample'])} resampler points, "

@@ -68,7 +68,15 @@ def main():
 
     reference_path = (ROOT / "android" / "app" / "src" / "test" / "resources"
                       / "reference.json")
+    # make_reference.py rewrites the file from scratch, so this script must run
+    # after it - and must be able to run on its own, which is why the base data
+    # is regenerated here when the file is missing or incomplete.
+    if not reference_path.exists():
+        raise SystemExit("run make_reference.py first: it writes the base file")
     data = json.loads(reference_path.read_text(encoding="utf-8"))
+    if "resample" not in data:
+        raise SystemExit("reference.json has no resampler data; "
+                         "run make_reference.py first")
     data["room"] = {
         "signal": "impulse_train_6s_0.5s",
         "rt60_seconds": round(float(dry_profile.rt60), 4),
@@ -95,7 +103,7 @@ def main():
         "confidence": round(float(wet_profile.confidence), 4),
         "rt60_by_band": [round(float(v), 4) for v in wet_profile.rt60_by_band],
     }
-    reference_path.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n",
+    reference_path.write_text(json.dumps(data, indent=2, ensure_ascii=False, sort_keys=True) + "\n",
                               encoding="utf-8")
 
     print(f"сухие клики:   {dry_profile.describe()} | usable={dry_profile.usable}")
