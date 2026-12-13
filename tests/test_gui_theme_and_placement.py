@@ -47,9 +47,12 @@ def _install_stub():
         def __init__(self, *a, **kw):
             _REC.created.append(type(self).__name__)
             self._placed_with = None
+            self._ctor = kw
 
         def grid(self, *a, **kw):
             self._placed_with = "grid"
+            # Keep the constructor kwargs so tests can assert on the label
+            # text, not just on the widget class.
             # tkinter accepts row/column as keywords or positionally; the
             # production code only uses keywords.
             self._grid_row = kw.get("row", a[0] if a else None)
@@ -261,6 +264,12 @@ class FilePickerButtonsTest(unittest.TestCase):
                 rows.add(row)
                 if row is not None:
                     self.assertEqual(col, 2)
+                # A button that is placed but unlabelled is just as useless as
+                # a hidden one; the label is what tells the user it opens a
+                # dialog rather than, say, clearing the field.
+                label = getattr(widget, "_ctor", {}).get("text", "")
+                self.assertTrue(label.strip(),
+                                "a browse button needs a visible label")
         self.assertEqual(len(rows), 2, "buttons must be on two distinct rows")
 
 
@@ -428,6 +437,177 @@ class IndicatorContrastTest(unittest.TestCase):
 
         self.assertGreaterEqual(self._ratio(Theme.SUCCESS, Theme.BG), 3.0)
         self.assertGreaterEqual(self._ratio(Theme.BG, Theme.SUCCESS), 3.0)
+
+
+class GeometryHelperTest(unittest.TestCase):
+    """Progress bars must be shown with the manager their container uses.
+
+    Tk refuses to mix pack and grid inside one container, and the progress-bar
+    setup is wrapped in try/except, so a wrong ``pack()`` does not crash: it is
+    swallowed and the bar simply never appears. That is a failure with no
+    symptom, so it is checked here rather than left to the eye.
+    """
+
+    def setUp(self):
+        from ui import gui
+
+        self.gui = gui
+
+    class _Container:
+        """The two queries ``_uses_grid`` makes of a Tk container."""
+
+        def __init__(self, gridded, packed=()):
+            self._grid = list(gridded)
+            self._pack = list(packed)
+
+        def grid_slaves(self):
+            return self._grid
+
+        def pack_slaves(self):
+            return self._pack
+
+    class _Child:
+        def __init__(self, master):
+            self.master = master
+
+    def test_a_gridded_container_is_reported_as_grid(self):
+        child = self._Child(self._Container(gridded=["bar"]))
+        self.assertTrue(self.gui._uses_grid(child))
+
+    def test_a_packed_container_is_reported_as_pack(self):
+        child = self._Child(self._Container(gridded=[], packed=["bar"]))
+        self.assertFalse(self.gui._uses_grid(child))
+
+    def test_an_empty_container_falls_back_to_pack(self):
+        child = self._Child(self._Container(gridded=[]))
+        self.assertFalse(self.gui._uses_grid(child))
+
+    def test_a_container_without_slaves_is_survivable(self):
+        class _Broken:
+            def grid_slaves(self):
+                raise RuntimeError("destroyed")
+
+        child = self._Child(_Broken())
+        # A destroyed parent during shutdown must not raise out of a progress
+        # update that runs on the UI queue.
+        self.assertFalse(self.gui._uses_grid(child))
+
+
+class PageResolutionTest(unittest.TestCase):
+    """Actions must follow the page name, not a notebook index.
+
+    The old code mapped "run" to tab 0/1/2/4/5. Those numbers stopped meaning
+    anything once nine flat tabs became four groups: index 1 is now a whole
+    group, so Ctrl+Enter would have started the wrong job on the wrong page.
+    """
+
+    class _Notebook:
+        def __init__(self, current=0):
+            self.current = current
+
+        def index(self, which=None):
+            return self.current
+
+        def select(self, which=None):
+            if which is None:
+                return self.current
+            self.current = which
+
+    class _SubNotebook(_Notebook):
+        pass
+
+    def _app(self, group_index, sub_index=0):
+        from ui import gui
+
+        app = gui.AudioEnhancerGUI.__new__(gui.AudioEnhancerGUI)
+        app.notebook = self._Notebook(group_index)
+        subs = {}
+        for _title, keys in app.GROUPS:
+            if len(keys) > 1:
+                subs[keys[0]] = self._SubNotebook(sub_index)
+        app._subbooks = subs
+        return app
+
+    def test_each_group_resolves_to_its_page(self):
+        from ui import gui
+
+        expected = {
+            ("🛠 Обработка", 0): "restore",
+            ("🛠 Обработка", 1): "enhance",
+            ("🛠 Обработка", 2): "auto_master",
+            ("🎧 Прослушивание", 0): "player",
+            ("🎧 Прослушивание", 1): "ai",
+            ("🎧 Прослушивание", 2): "mix",
+            ("🔬 Инструменты", 0): "analyze",
+            ("🔬 Инструменты", 1): "antidetect",
+            ("⚙ Система", 0): "system",
+        }
+        by_title = {title: index for index, (title, _k) in enumerate(gui.AudioEnhancerGUI.GROUPS)}
+        for (title, sub_index), page in expected.items():
+            with self.subTest(page=page):
+                app = self._app(by_title[title], sub_index)
+                self.assertEqual(app._current_page(), page)
+
+    def test_a_single_page_group_ignores_the_sub_index(self):
+        from ui import gui
+
+        system_index = next(i for i, (t, _k) in enumerate(gui.AudioEnhancerGUI.GROUPS)
+                            if "Система" in t)
+        app = self._app(system_index, sub_index=7)
+        self.assertEqual(app._current_page(), "system")
+
+    def test_a_legacy_index_still_opens_a_page(self):
+        from ui import gui
+
+        # Older settings stored notebook indices from the nine-tab layout.
+        # They have to keep meaning the same page, so the flat order in PAGES
+        # is part of the contract, not an implementation detail.
+        legacy = [p[2] for p in gui.AudioEnhancerGUI.PAGES]
+        self.assertEqual(legacy[:6],
+                         ["restore", "enhance", "auto_master", "player",
+                          "ai", "mix"])
+        self.assertEqual(legacy[5], "mix")
+
+
+class LayoutStructureTest(unittest.TestCase):
+    """The window must not be a row of nine tabs with nothing under it."""
+
+    @classmethod
+    def setUpClass(cls):
+        from ui import gui
+
+        cls.gui = gui
+
+    def test_groups_cover_every_page_exactly_once(self):
+        pages = [page[2] for page in self.gui.AudioEnhancerGUI.PAGES]
+        grouped = [key for _title, keys in self.gui.AudioEnhancerGUI.GROUPS
+                   for key in keys]
+        self.assertEqual(sorted(grouped), sorted(pages))
+        self.assertEqual(len(grouped), len(set(grouped)),
+                         "a page listed in two groups would open twice")
+
+    def test_there_are_fewer_groups_than_pages(self):
+        # The whole point of grouping: eight or nine tabs is a warehouse, and
+        # the reader cannot hold that many options in one glance.
+        self.assertLessEqual(len(self.gui.AudioEnhancerGUI.GROUPS), 5)
+        self.assertGreater(len(self.gui.AudioEnhancerGUI.PAGES),
+                           len(self.gui.AudioEnhancerGUI.GROUPS))
+
+    def test_every_group_has_a_glyph_and_a_label(self):
+        for title, keys in self.gui.AudioEnhancerGUI.GROUPS:
+            with self.subTest(group=title):
+                self.assertTrue(keys)
+                # A bare word in a tab reads as a label; a glyph in front of
+                # it reads as an icon, which is what the row is scanning for.
+                self.assertFalse(title[0].isalnum(),
+                                 f"group {title!r} has no leading glyph")
+
+    def test_pages_keep_the_legacy_flat_order(self):
+        # Settings files written before the grouping stored an int index into
+        # this order. Reordering PAGES would silently reopen the wrong page.
+        pages = [page[2] for page in self.gui.AudioEnhancerGUI.PAGES]
+        self.assertEqual(pages[:3], ["restore", "enhance", "auto_master"])
+        self.assertEqual(pages[-1], "system")
 
 
 class _FakeRoot:

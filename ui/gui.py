@@ -86,6 +86,22 @@ def audio_filetypes():
         patterns.append(M4A_PATTERN)
     return [("Audio", " ".join(patterns)), ("All files", "*.*")]
 
+def _uses_grid(widget):
+    """True when ``widget``'s parent lays its children out with grid.
+
+    Tk refuses to mix pack and grid in one container, and the failure is easy
+    to swallow: a ``pack()`` call inside a grid container raises TclError, and
+    code that wraps progress-bar setup in try/except then leaves the bar
+    invisible instead of crashing. Asking the parent which manager it already
+    uses keeps the two pages working without duplicating the logic.
+    """
+    try:
+        return (bool(widget.master.grid_slaves())
+                and not widget.master.pack_slaves())
+    except Exception:
+        return False
+
+
 class AudioEnhancerGUI:
     def _stored(self, key):
         """Return the saved value for ``key``, or its factory default."""
@@ -221,13 +237,8 @@ class AudioEnhancerGUI:
         self._rebuild_menubar()
         self._install_shortcuts()
         self._install_drag_and_drop()
-        # Restore the tab the user was on, so a restart continues the workflow.
-        try:
-            saved_tab = int(self._settings.get("active_tab", 0))
-            if 0 <= saved_tab < len(self.notebook.tabs()):
-                self.notebook.select(saved_tab)
-        except Exception:
-            pass
+        # Restore the page the user was on, so a restart continues the workflow.
+        self._restore_active_page(self._settings.get("active_tab"))
         if self._settings_store.error:
             self._status(self._settings_store.error, Theme.WARN)
         self.root.protocol("WM_DELETE_WINDOW", self._on_close)
@@ -305,32 +316,38 @@ class AudioEnhancerGUI:
 
     # ── Пресеты ───────────────────────────────
     def _build_preset_picker(self, parent, kind, var_map, title=None,
-                             layout="pack"):
-        """Build a preset chooser and place it in ``parent``.
+                             layout="pack", row=2):
+        """Build a one-click preset row and place it in ``parent``.
+
+        This used to be a read-only dropdown plus an "Применить" button. Two
+        clicks for the single most common action, with the names hidden until
+        the list was opened. Presets are now chips: the name is visible, the
+        description appears above them, and one click applies.
 
         Tk forbids mixing geometry managers inside one container: the
         restoration tab packs its children, the enhancement tab grids them. A
         preset block that always called ``pack`` therefore crashed the whole
-        window on the enhancement tab with "cannot use geometry manager pack
-        inside ... which already has slaves managed by grid". ``layout`` states
-        which manager the caller's container already uses.
+        window on the enhancement tab, so ``layout`` states which manager the
+        caller's container already uses.
         """
-        title = title or "  ✨  Пресеты  "
-        frame = ttk.LabelFrame(parent, text=title, padding=8)
+        title = title or "✨  Пресеты"
+        frame = ttk.LabelFrame(parent, text=title, padding=10)
         if layout == "pack":
-            frame.pack(fill=tk.X, pady=6)
-        frame.columnconfigure(1, weight=1)
+            frame.pack(fill=tk.X, pady=(0, 10))
+        else:
+            frame.grid(row=row, column=0, sticky=tk.EW, pady=(0, 10))
 
-        names = [name for name, _ in preset_names(kind)]
+        presets = preset_names(kind)
+        names = [name for name, _ in presets]
+        descriptions = dict(presets)
         choice = tk.StringVar(value=names[0] if names else "")
-        description = ttk.Label(frame, text="", style="Hint.TLabel",
-                                wraplength=640, justify=tk.LEFT)
-        combo = ttk.Combobox(frame, textvariable=choice, values=names,
-                             state="readonly", width=28)
-        combo.grid(row=0, column=0, sticky=tk.W, padx=(0, 8))
 
-        def apply_selected(_event=None):
-            name = choice.get()
+        description = ttk.Label(frame, text="", style="Hint.TLabel",
+                                wraplength=760, justify=tk.LEFT)
+        description.grid(row=0, column=0, columnspan=6, sticky=tk.W,
+                         pady=(0, 8))
+
+        def apply(name):
             try:
                 settings = get_preset(kind, name)
             except KeyError:
@@ -340,20 +357,32 @@ class AudioEnhancerGUI:
                 variable = var_map.get(key)
                 if variable is not None:
                     variable.set(value)
+            choice.set(name)
+            description.config(text=descriptions.get(name, ""))
+            for chip_name, chip in chips.items():
+                # The chip that is applied is the only one that stays lit;
+                # a row of nine identical buttons tells the user nothing.
+                chip.configure(style="ChipOn.TButton" if chip_name == name
+                               else "Chip.TButton")
             self._status(f"Пресет «{name}» применён", Theme.SUCCESS)
 
-        def describe(_event=None):
-            try:
-                text = dict(preset_names(kind))[choice.get()]
-            except KeyError:
-                text = ""
-            description.config(text=text)
+        chips = {}
+        columns = 3
+        for index, name in enumerate(names):
+            # Short label on the chip, full text in the description and the
+            # tooltip: the whole name does not fit on a chip without wrapping.
+            chip = ttk.Button(frame, text=name, style="Chip.TButton",
+                              command=lambda item=name: apply(item))
+            chip.grid(row=1 + index // columns, column=index % columns,
+                      sticky=tk.EW, padx=(0, 6), pady=(0, 6))
+            ToolTip(chip, descriptions.get(name, name))
+            chips[name] = chip
+        for column in range(columns):
+            frame.columnconfigure(column, weight=1)
 
-        ttk.Button(frame, text="Применить", width=12,
-                   command=apply_selected).grid(row=0, column=1, sticky=tk.W)
-        description.grid(row=1, column=0, columnspan=2, sticky=tk.W, pady=(6, 0))
-        combo.bind("<<ComboboxSelected>>", describe)
-        describe()
+        if names:
+            description.config(text=descriptions.get(names[0], ""))
+            chips[names[0]].configure(style="Chip.TButton")
         return frame
 
     def _preset_vars(self, kind):
@@ -431,7 +460,10 @@ class AudioEnhancerGUI:
         except Exception:
             pass
         try:
-            snapshot["active_tab"] = self.notebook.index(self.notebook.select())
+            # The page name, not the notebook index: with grouping, index 1 is
+            # a whole group ("Прослушивание"), so a stored number would reopen
+            # the wrong page after a restart.
+            snapshot["active_tab"] = self._current_page()
         except Exception:
             pass
         return snapshot
@@ -458,6 +490,7 @@ class AudioEnhancerGUI:
             self.root, self._menu_actions(),
             recent_files=self._settings.get("recent_files", []),
             on_open_recent=self._open_recent,
+            theme=Theme,
         )
 
     def _menu_actions(self):
@@ -543,38 +576,138 @@ class AudioEnhancerGUI:
         except Exception:
             return 0
 
+    def _current_page(self):
+        """Name of the page the user is looking at ("restore", "enhance", ...).
+
+        The old code keyed these actions off the notebook index, which worked
+        only while there were nine flat tabs: page 0 was restore, page 5 was
+        mix. Grouping the pages made those numbers meaningless - index 1 is now
+        a whole group, not "enhance" - so the key is the page name, which
+        survives any regrouping.
+        """
+        try:
+            group_index = self.notebook.index(self.notebook.select())
+            _group_title, keys = self.GROUPS[group_index]
+            if len(keys) == 1:
+                return keys[0]
+            sub = self._subbooks.get(keys[0])
+            if sub is None:
+                return keys[0]
+            return keys[sub.index(sub.select())]
+        except Exception:
+            LOGGER.debug("Could not resolve the active page", exc_info=True)
+            return "restore"
+
+    def _show_page(self, name):
+        """Open the group (and sub-tab) that holds page ``name``."""
+        for group_index, (_title, keys) in enumerate(self.GROUPS):
+            if name not in keys:
+                continue
+            self.notebook.select(group_index)
+            if len(keys) > 1:
+                sub = self._subbooks.get(name)
+                if sub is not None:
+                    sub.select(keys.index(name))
+            return True
+        return False
+
+    def _restore_active_page(self, saved):
+        """Accept a page name, and a legacy tab index from older settings.
+
+        Settings written before the pages were grouped stored an int. Those
+        files are still on disk, so the old numbering is translated once
+        instead of being dropped and surprising the user with a jump to the
+        first tab.
+        """
+        if isinstance(saved, str) and saved:
+            try:
+                self._show_page(saved)
+            except Exception:
+                LOGGER.debug("Could not reopen page %r", saved, exc_info=True)
+            return
+        if isinstance(saved, int) and not isinstance(saved, bool):
+            legacy = [page[2] for page in self.PAGES]
+            if 0 <= saved < len(legacy):
+                try:
+                    self._show_page(legacy[saved])
+                except Exception:
+                    LOGGER.debug("Could not reopen legacy tab %r", saved,
+                                 exc_info=True)
+
     def _run_current_tab(self):
-        """Start processing for whichever tab is open."""
+        """Start processing for whichever page is open."""
         handlers = {
-            0: self._do_restore,
-            1: self._do_enhance,
-            2: self._do_auto_master,
-            4: self._do_ai,
-            5: self._save_mix,
+            "restore": self._do_restore,
+            "enhance": self._do_enhance,
+            "auto_master": self._do_auto_master,
+            "ai": self._do_ai,
+            "mix": self._save_mix,
         }
-        handler = handlers.get(self._current_tab_index())
+        page = self._current_page()
+        handler = handlers.get(page)
         if handler is None:
-            self._status("На этой вкладке нет действия «Запустить»", Theme.WARN)
+            self._status("На этой странице нет действия «Запустить»",
+                         Theme.WARN)
             return
         handler()
 
     def _save_current_tab(self):
-        handlers = {0: self._do_restore, 1: self._do_enhance,
-                    2: self._do_auto_master, 5: self._save_mix}
-        handler = handlers.get(self._current_tab_index())
+        handlers = {"restore": self._do_restore, "enhance": self._do_enhance,
+                    "auto_master": self._do_auto_master, "mix": self._save_mix}
+        handler = handlers.get(self._current_page())
         if handler is None:
-            self._status("Эта вкладка не сохраняет файл", Theme.WARN)
+            self._status("Эта страница не сохраняет файл", Theme.WARN)
             return
         handler()
 
     def _reset_current_tab(self):
-        index = self._current_tab_index()
-        if index == 1:
+        page = self._current_page()
+        if page == "enhance":
             self._reset_enhance()
-        elif index == 0:
+        elif page == "restore":
             self._reset_restore()
         else:
-            self._status("Сброс доступен на вкладках обработки", Theme.WARN)
+            self._status("Сброс доступен на страницах восстановления и "
+                         "улучшения", Theme.WARN)
+
+    def _cancel_current_task(self):
+        """Ask every running worker to stop at its next checkpoint.
+
+        The bottom action bar offers a single Stop button, so it has to mean
+        "stop whatever is running", not "stop the AI tab". Tokens are the same
+        ones ``_on_close`` uses, so this cannot do anything shutdown would not.
+        """
+        active = [name for name, token in self._cancel_tokens.items()
+                  if not token.cancelled]
+        if not active:
+            self._status("Нечего останавливать", Theme.FG_DIM)
+            return
+        for token in self._cancel_tokens.values():
+            if not token.cancelled:
+                token.cancel("Остановлено пользователем")
+        self._status(f"Остановка: {', '.join(active)} — ждём текущего шага…",
+                     Theme.WARN)
+        try:
+            self.stop_btn.state(["disabled"])
+        except Exception:
+            LOGGER.debug("Stop button state update failed", exc_info=True)
+
+    def _set_busy(self, busy):
+        """Reflect a running task on the bottom bar: Stop on, Run off."""
+        def update():
+            try:
+                if busy:
+                    self.stop_btn.state(["!disabled"])
+                    self.run_btn.state(["disabled"])
+                else:
+                    self.stop_btn.state(["disabled"])
+                    self.run_btn.state(["!disabled"])
+            except Exception:
+                LOGGER.debug("Action bar state update failed", exc_info=True)
+        try:
+            self._ui(update)
+        except Exception:
+            update()
 
     def _on_close(self):
         self._closing = True
@@ -605,7 +738,7 @@ class AudioEnhancerGUI:
             pass
 
     def _status(self, msg, color=Theme.FG_DIM):
-        self._ui(self.status_bar.config, text=f"  {msg}", foreground=color)
+        self._ui(self.status_bar.config, text=f"●●●  {msg}", foreground=color)
 
     def _begin_task(self, name):
         with self._task_lock:
@@ -613,11 +746,14 @@ class AudioEnhancerGUI:
                 self._status("Задача уже выполняется", Theme.WARN)
                 return False
             self._busy_tasks.add(name)
+        self._set_busy(True)
         return True
 
     def _end_task(self, name):
         with self._task_lock:
             self._busy_tasks.discard(name)
+            still_busy = bool(self._busy_tasks)
+        self._set_busy(still_busy)
 
     def _invalidate_playback(self):
         """Cancel all owners of pygame.mixer.music and return a new generation."""
@@ -677,12 +813,18 @@ class AudioEnhancerGUI:
         return f"{s // 60}:{s % 60:02d}"
 
     def _show_pb(self, bar):
-        bar.pack(fill=tk.X, pady=4)
+        if _uses_grid(bar):
+            bar.grid(sticky=tk.EW, pady=4)
+        else:
+            bar.pack(fill=tk.X, pady=4)
         bar.start(12)
 
     def _hide_pb(self, bar):
         bar.stop()
-        bar.pack_forget()
+        if _uses_grid(bar):
+            bar.grid_remove()
+        else:
+            bar.pack_forget()
 
     # ── Прогресс с процентами и отменой ───────
     def _start_progress(self, bar):
@@ -691,11 +833,22 @@ class AudioEnhancerGUI:
             try:
                 bar.stop()
                 bar.config(mode="determinate", maximum=100, value=0)
-                bar.pack(fill=tk.X, pady=4)
+                # Show it with whichever manager its container already uses.
+                # The restoration page is a grid, the other pages pack; calling
+                # pack() inside a grid container raises TclError, and the
+                # try/except below would then swallow the error and leave the
+                # progress bar invisible -- a silent failure, not a loud one.
                 label = self.progress_labels.get(bar)
-                if label is not None:
-                    label.config(text="0%")
-                    label.pack(fill=tk.X)
+                if _uses_grid(bar):
+                    bar.grid(row=99, sticky=tk.EW, pady=4)
+                    if label is not None:
+                        label.config(text="0%")
+                        label.grid(row=100, sticky=tk.W)
+                else:
+                    bar.pack(fill=tk.X, pady=4)
+                    if label is not None:
+                        label.config(text="0%")
+                        label.pack(fill=tk.X)
             except Exception:
                 LOGGER.debug("Progress bar setup failed", exc_info=True)
         self._ui(update)
@@ -720,10 +873,15 @@ class AudioEnhancerGUI:
             try:
                 bar.stop()
                 bar.config(mode="indeterminate", value=0)
-                bar.pack_forget()
                 label = self.progress_labels.get(bar)
-                if label is not None:
-                    label.pack_forget()
+                if _uses_grid(bar):
+                    bar.grid_remove()
+                    if label is not None:
+                        label.grid_remove()
+                else:
+                    bar.pack_forget()
+                    if label is not None:
+                        label.pack_forget()
             except Exception:
                 LOGGER.debug("Progress teardown failed", exc_info=True)
         self._ui(update)
@@ -745,51 +903,155 @@ class AudioEnhancerGUI:
             self.output_path.set(f)
 
     # ── Построение интерфейса ──────────────────
+    # The window used to carry nine flat tabs, each ~212 px wide on a 1914 px
+    # screen. That is a warehouse, not navigation: the row was wider than any
+    # single workflow and nothing said which tab belonged to which job. The
+    # pages are unchanged - only grouped into four places a person actually
+    # looks, plus system settings. Self.PAGES keeps the flat order the rest of
+    # the code refers to by index.
+    PAGES = [
+        # (frame attribute, tab title, builder, group label)
+        ("restore_frame", "🧹 Восстановление", "restore", "🛠 Обработка"),
+        ("enhance_frame", "✨ Улучшение", "enhance", "🛠 Обработка"),
+        ("auto_master_frame", "🎚 Автомастеринг", "auto_master", "🛠 Обработка"),
+        # Order matches the old flat row exactly: settings written before the
+        # regrouping stored an int here, and _restore_active_page translates it
+        # through this list. Swapping two entries would silently reopen the
+        # wrong page for anyone with an older settings file.
+        ("player_frame", "🎧 Плеер A/B", "player", "🎧 Прослушивание"),
+        ("ai_frame", "🤖 AI Стемы", "ai", "🎧 Прослушивание"),
+        ("mix_frame", "🎛 Сведение", "mix", "🎧 Прослушивание"),
+        ("analyze_frame", "🔍 Анализ", "analyze", "🔬 Инструменты"),
+        ("ad_frame", "✨ Постобработка", "antidetect", "🔬 Инструменты"),
+        ("system_frame", "🧪 Система", "system", "⚙ Система"),
+    ]
+
+    GROUPS = [
+        ("🛠 Обработка", ("restore", "enhance", "auto_master")),
+        ("🎧 Прослушивание", ("player", "ai", "mix")),
+        ("🔬 Инструменты", ("analyze", "antidetect")),
+        ("⚙ Система", ("system",)),
+    ]
+
     def _build_ui(self):
+        self.root.grid_rowconfigure(0, weight=1)
+        self.root.grid_columnconfigure(0, weight=1)
+
+        # A plain ttk.Notebook: the tabs are the four groups. The subtle
+        # theming makes the selected tab a raised surface rather than a
+        # saturated blue block, so the content below stays the loudest thing.
         nb = ttk.Notebook(self.root)
-        nb.grid(row=0, column=0, sticky="nsew", padx=10, pady=(10, 0))
+        nb.grid(row=0, column=0, sticky="nsew", padx=0, pady=0)
         self.notebook = nb
 
-        for attr, title, builder in [
-            ("restore_frame", "🧹 Восстановление", self._tab_restore),
-            ("enhance_frame", "✨ Улучшение", self._tab_enhance),
-            ("auto_master_frame", "🎚 Автомастеринг", self._tab_auto_master),
-            ("player_frame", "🎧 Плеер A/B", self._tab_player),
-            ("ai_frame", "🤖 AI Стемы", self._tab_ai),
-            ("mix_frame", "🎚 Сведение", self._tab_mix),
-            ("analyze_frame", "🔍 Анализ", self._tab_analyze),
-            ("ad_frame", "✨ Постобработка", self._tab_antidetect),
-            ("system_frame", "🧪 Система", self._tab_system),
-        ]:
-            f = ttk.Frame(nb)
-            setattr(self, attr, f)
-            nb.add(f, text=title)
-            builder()
+        builders = {
+            "restore": self._tab_restore,
+            "enhance": self._tab_enhance,
+            "auto_master": self._tab_auto_master,
+            "player": self._tab_player,
+            "ai": self._tab_ai,
+            "mix": self._tab_mix,
+            "analyze": self._tab_analyze,
+            "antidetect": self._tab_antidetect,
+            "system": self._tab_system,
+        }
+        attr_for = {page[2]: page[0] for page in self.PAGES}
+        title_for = {page[2]: page[1] for page in self.PAGES}
 
-        self.status_bar = ttk.Label(self.root, text="  Готов к работе",
+        self._subbooks = {}
+        self._page_frames = {}
+        for group_title, keys in self.GROUPS:
+            outer = ttk.Frame(nb)
+            nb.add(outer, text=group_title)
+            if len(keys) == 1:
+                # A one-page group puts the page straight into the tab, so it
+                # has to be placed before its children are built. Placing it
+                # afterwards (as an earlier version did) still "works" in Tk,
+                # but the page built its widgets against an unmapped parent and
+                # inherited a zero-sized geometry for the first paint.
+                host = outer
+                sub = None
+            else:
+                host = ttk.Notebook(outer)
+                host.pack(fill=tk.BOTH, expand=True, padx=12, pady=(10, 0))
+                sub = host
+            for key in keys:
+                # Every page of a group maps to its notebook, not just the
+                # first one: _current_page asks for the page's group and has to
+                # find the sub-notebook from any page name in it.
+                self._subbooks[key] = sub
+            for key in keys:
+                frame = ttk.Frame(host)
+                setattr(self, attr_for[key], frame)
+                self._page_frames[key] = frame
+                if sub is not None:
+                    sub.add(frame, text=title_for[key])
+                else:
+                    frame.pack(fill=tk.BOTH, expand=True, padx=12,
+                               pady=(10, 0))
+                builders[key]()
+
+        # ── Action bar: the primary action never scrolls away ──
+        self.action_bar = ttk.Frame(self.root, style="ActionBar.TFrame")
+        self.action_bar.grid(row=1, column=0, sticky="ew")
+        self.action_bar.columnconfigure(0, weight=1)
+
+        status_holder = ttk.Frame(self.action_bar, style="ActionBar.TFrame")
+        status_holder.grid(row=0, column=0, sticky="w", padx=14, pady=8)
+        self.status_bar = ttk.Label(status_holder, text="●●●  Готов к работе",
                                     style="Status.TLabel", anchor=tk.W)
-        self.status_bar.grid(row=1, column=0, sticky="ew", padx=10, pady=6)
+        self.status_bar.pack(anchor="w")
+
+        buttons = ttk.Frame(self.action_bar, style="ActionBar.TFrame")
+        buttons.grid(row=0, column=1, sticky="e", padx=14, pady=8)
+        self.stop_btn = ttk.Button(buttons, text="⏹  Остановить",
+                                   style="Stop.TButton",
+                                   command=self._cancel_current_task)
+        self.stop_btn.pack(side=tk.LEFT, padx=(0, 8))
+        self.stop_btn.state(["disabled"])
+        self.reset_btn = ttk.Button(buttons, text="Сбросить",
+                                    style="Ghost.TButton",
+                                    command=self._reset_current_tab)
+        self.reset_btn.pack(side=tk.LEFT, padx=(0, 8))
+        self.run_btn = ttk.Button(buttons, text="▶  Запустить",
+                                  style="Primary.TButton",
+                                  command=self._run_current_tab)
+        self.run_btn.pack(side=tk.LEFT)
+
+        sep = ttk.Frame(self.root, style="ActionBar.TFrame", height=1)
+        sep.grid(row=1, column=0, sticky="sew")
 
     # ═══════════════════════════════════════════
     #  TAB 1 — ВОССТАНОВЛЕНИЕ
     # ═══════════════════════════════════════════
     def _tab_restore(self):
-        c = ttk.Frame(self.restore_frame, padding=16)
+        # A grid, not a stack of packs. With pack, the content stayed glued to
+        # the top and left 62% of the window empty below it, which reads as
+        # "the page ended" rather than "there is room". Here row 4 absorbs the
+        # slack, so the parameters card grows and the progress area sits at the
+        # bottom of the page instead of hovering in the middle of it.
+        c = ttk.Frame(self.restore_frame, padding=(18, 14, 18, 12))
         c.pack(fill=tk.BOTH, expand=True)
+        c.columnconfigure(0, weight=1)
+        c.rowconfigure(4, weight=1)
 
         ttk.Label(c, text="Восстановление аудио",
-                  style="Header.TLabel").pack(anchor=tk.W, pady=(0, 2))
+                  style="Header.TLabel").grid(row=0, column=0, sticky=tk.W)
         ttk.Label(c, text="Шумоподавление, noise gate и ослабление резких верхних частот",
-                  style="Sub.TLabel").pack(anchor=tk.W, pady=(0, 12))
+                  style="Sub.TLabel").grid(row=1, column=0, sticky=tk.W,
+                                           pady=(2, 14))
+
+        # A preset is the first decision, so it comes before the file fields:
+        # "what am I doing" then "to which file".
+        self._build_preset_picker(c, "restore", self._preset_vars("restore"),
+                                  layout="grid")
 
         # Файлы
-        self._build_file_picker(c)
-
-        self._build_preset_picker(c, "restore", self._preset_vars("restore"))
+        self._build_file_picker(c, layout="grid")
 
         # Параметры
-        pf = ttk.LabelFrame(c, text="  ⚙  Параметры обработки  ", padding=10)
-        pf.pack(fill=tk.X, pady=8)
+        pf = ttk.LabelFrame(c, text="  ⚙  Параметры обработки  ", padding=12)
+        pf.grid(row=3, column=0, sticky=tk.NSEW, pady=(0, 10))
         pf.columnconfigure(1, weight=1)
 
         cb1 = ttk.Checkbutton(pf, text="Шумоподавление", variable=self.noise_reduction)
@@ -840,17 +1102,24 @@ class AudioEnhancerGUI:
 
         # Подсказка
         ttk.Label(c, text="💡 Для яркости: шумоподавление ≤0.4, Gate ≥ -65 дБ",
-                  style="Hint.TLabel").pack(anchor=tk.W, pady=8)
+                  style="Hint.TLabel").grid(row=5, column=0, sticky=tk.W,
+                                            pady=(0, 8))
 
-        # Кнопка
-        bf = ttk.Frame(c)
-        bf.pack(pady=14)
-        self.restore_btn = ttk.Button(bf, text="🚀  Запустить восстановление",
+        # The primary action lives in the window's action bar, so there is no
+        # second "Запустить" here competing with it. ``restore_btn`` is still
+        # created because workers disable it while a run is in flight; it sits
+        # next to the progress bar and stays hidden until needed.
+        runner = ttk.Frame(c)
+        runner.grid(row=6, column=0, sticky=tk.EW)
+        self.restore_btn = ttk.Button(runner, text="🚀  Запустить восстановление",
                                       command=self._do_restore, width=28)
-        self.restore_btn.pack()
-        ToolTip(self.restore_btn, "Применить шумоподавление, Gate, деэссер\nи сохранить результат")
-        self.restore_pb = ttk.Progressbar(c, mode="indeterminate")
-        self.progress_labels[self.restore_pb] = ttk.Label(c, text="",
+        # Workers call restore_btn.config(state=...) so the widget has to
+        # exist; it does not have to be seen. grid_remove keeps it unmanaged
+        # (Tk remembers the options) and a stray config() on a hidden widget
+        # is a no-op instead of an error.
+        self.restore_btn.grid_remove()
+        self.restore_pb = ttk.Progressbar(runner, mode="indeterminate")
+        self.progress_labels[self.restore_pb] = ttk.Label(runner, text="",
                                                           style="Hint.TLabel")
 
     def _slider_row(self, parent, row, label, var, lo, hi, tooltip=""):
@@ -868,35 +1137,45 @@ class AudioEnhancerGUI:
                   style="Val.TLabel").grid(row=row, column=2, padx=4)
         return sl
 
-    def _build_file_picker(self, parent, title="  📁  Файлы  "):
+    def _build_file_picker(self, parent, title="  📁  Файлы  ",
+                           layout="pack", row=2):
         """Input/output selector shared by the restore and enhance tabs.
 
         Enhancement used to read the paths set on the restoration tab without
         showing them anywhere, so pressing "Сохранить с улучшением" could
         silently process a file the user had chosen on another tab. Both tabs
         now display the very same variables.
+
+        ``layout`` says which geometry manager ``parent`` already uses; a
+        container cannot mix pack and grid, and the restoration page is a grid
+        while the enhancement page still packs.
         """
-        ff = ttk.LabelFrame(parent, text=title, padding=10)
-        ff.pack(fill=tk.X, pady=6)
+        ff = ttk.LabelFrame(parent, text=title, padding=12)
+        if layout == "grid":
+            ff.grid(row=row, column=0, sticky=tk.EW, pady=(0, 10))
+        else:
+            ff.pack(fill=tk.X, pady=(0, 10))
         ff.columnconfigure(1, weight=1)
         formats = ", ".join(ext.replace("*.", "").upper()
                             for ext in AUDIO_EXTENSIONS)
-        for row, (label, var, command, tip) in enumerate([
+        for index, (label, var, command, tip) in enumerate([
             ("Вход:", self.input_path, self._pick_input,
              f"Исходный файл ({formats})"),
             ("Выход:", self.output_path, self._pick_output,
              "Результат WAV 24-bit с TPDF-дизерингом"),
         ]):
-            lbl = ttk.Label(ff, text=label, width=8)
-            lbl.grid(row=row, column=0, sticky=tk.W, pady=5)
+            lbl = ttk.Label(ff, text=label, width=9)
+            lbl.grid(row=index, column=0, sticky=tk.W, pady=5)
             ToolTip(lbl, tip)
-            ttk.Entry(ff, textvariable=var).grid(
-                row=row, column=1, padx=6, sticky=tk.EW)
+            entry = ttk.Entry(ff, textvariable=var)
+            entry.grid(row=index, column=1, padx=8, sticky=tk.EW)
+            ToolTip(entry, tip)
             # The button used to be created inside the ToolTip call and never
             # placed, so both tabs showed a text field with no way to open a
             # file dialog: the buttons existed but occupied no space.
-            browse = ttk.Button(ff, text="…", width=4, command=command)
-            browse.grid(row=row, column=2, padx=(0, 6))
+            browse = ttk.Button(ff, text="Обзор…", style="Ghost.TButton",
+                                command=command)
+            browse.grid(row=index, column=2, padx=(0, 0))
             ToolTip(browse, tip)
         return ff
 
@@ -904,7 +1183,7 @@ class AudioEnhancerGUI:
     #  TAB 2 — УЛУЧШЕНИЕ (REALTIME EQ)
     # ═══════════════════════════════════════════
     def _tab_enhance(self):
-        c = ttk.Frame(self.enhance_frame, padding=16)
+        c = ttk.Frame(self.enhance_frame, padding=(18, 14, 18, 12))
         c.pack(fill=tk.BOTH, expand=True)
         c.columnconfigure(0, weight=1)
 
@@ -964,8 +1243,8 @@ class AudioEnhancerGUI:
         # must be added the same way.
         self._build_preset_picker(
             main, "enhance", self._preset_vars("enhance"),
-            layout="grid").grid(row=1, column=0, columnspan=2,
-                                sticky="ew", pady=(8, 0))
+            layout="grid", row=1).grid(row=1, column=0, columnspan=2,
+                                       sticky="ew", pady=(8, 0))
 
         # ── Правая часть — Live Preview ──
         right = ttk.LabelFrame(main, text="  🔊  Live Preview  ", padding=10)
@@ -1031,7 +1310,7 @@ class AudioEnhancerGUI:
         self._tick_rteq()
 
     def _tab_auto_master(self):
-        c = ttk.Frame(self.auto_master_frame, padding=16)
+        c = ttk.Frame(self.auto_master_frame, padding=(18, 14, 18, 12))
         c.pack(fill=tk.BOTH, expand=True)
         c.columnconfigure(1, weight=1)
 
@@ -1514,7 +1793,7 @@ class AudioEnhancerGUI:
     #  TAB 3 — ПЛЕЕР A/B
     # ═══════════════════════════════════════════
     def _tab_player(self):
-        c = ttk.Frame(self.player_frame, padding=16)
+        c = ttk.Frame(self.player_frame, padding=(18, 14, 18, 12))
         c.pack(fill=tk.BOTH, expand=True)
 
         ttk.Label(c, text="Плеер и сравнение A/B",
@@ -1700,7 +1979,7 @@ class AudioEnhancerGUI:
     #  TAB 4 — AI СТЕМЫ
     # ═══════════════════════════════════════════
     def _tab_ai(self):
-        c = ttk.Frame(self.ai_frame, padding=16)
+        c = ttk.Frame(self.ai_frame, padding=(18, 14, 18, 12))
         c.pack(fill=tk.BOTH, expand=True)
         # Не импортируем torch при построении GUI: он тяжёлый, а устройство
         # определяется в фоновом потоке непосредственно перед разделением.
@@ -1824,7 +2103,7 @@ class AudioEnhancerGUI:
             pass
 
     def _tab_mix(self):
-        c = ttk.Frame(self.mix_frame, padding=16)
+        c = ttk.Frame(self.mix_frame, padding=(18, 14, 18, 12))
         c.pack(fill=tk.BOTH, expand=True)
 
         ttk.Label(c, text="Сведение стемов",
@@ -1925,7 +2204,7 @@ class AudioEnhancerGUI:
     #  TAB 6 — АНАЛИЗ
     # ═══════════════════════════════════════════
     def _tab_analyze(self):
-        c = ttk.Frame(self.analyze_frame, padding=16)
+        c = ttk.Frame(self.analyze_frame, padding=(18, 14, 18, 12))
         c.pack(fill=tk.BOTH, expand=True)
 
         ttk.Label(c, text="Умный анализ трека",
@@ -1970,7 +2249,7 @@ class AudioEnhancerGUI:
     #  TAB 7 — ДОПОЛНИТЕЛЬНАЯ ПОСТОБРАБОТКА
     # ═══════════════════════════════════════════
     def _tab_antidetect(self):
-        c = ttk.Frame(self.ad_frame, padding=16)
+        c = ttk.Frame(self.ad_frame, padding=(18, 14, 18, 12))
         c.pack(fill=tk.BOTH, expand=True)
 
         ttk.Label(c, text="Дополнительная постобработка",
@@ -2987,7 +3266,7 @@ class AudioEnhancerGUI:
             self._ui(self.ad_btn.config, state=tk.NORMAL)
 
     def _tab_system(self):
-        c = ttk.Frame(self.system_frame, padding=16)
+        c = ttk.Frame(self.system_frame, padding=(18, 14, 18, 12))
         c.pack(fill=tk.BOTH, expand=True)
         ttk.Label(c, text="Системная диагностика",
                   style="Header.TLabel").pack(anchor=tk.W)

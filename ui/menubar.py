@@ -21,10 +21,37 @@ except Exception:  # pragma: no cover - depends on the interpreter build
 __all__ = [
     "SHORTCUTS",
     "build_menubar",
+    "menu_style",
     "bind_shortcuts",
     "shortcut_text",
     "format_shortcut",
 ]
+
+
+def menu_style(theme) -> dict:
+    """Keyword arguments that paint a Tk menu in the app's dark theme.
+
+    Tk's classic menu is not a ttk widget, so ``ttk.Style`` never touches it:
+    on Windows it stayed white, a 23-pixel pure-white strip across the top of
+    an otherwise dark window. Every option below is declared by tkMenu.c
+    (-background, -foreground, -activebackground, -activeforeground,
+    -activeborderwidth, -borderwidth, -font), so none of them can raise
+    TclError; ``-selectcolor`` is deliberately absent because it only applies
+    to check/radio entries.
+
+    ``tk.Menu`` also merges this through a dict for both the bar and every
+    dropdown, so the whole menu keeps one look.
+    """
+    return dict(
+        background=theme.SURFACE,
+        foreground=theme.FG,
+        activebackground=theme.ACCENT,
+        activeforeground="#ffffff",
+        activeborderwidth=0,
+        borderwidth=0,
+        relief="flat",
+        font=("Segoe UI", 10),
+    )
 
 
 def format_shortcut(combo: str) -> str:
@@ -113,7 +140,8 @@ def bind_shortcuts(root, commands: Dict[str, Callable[[], None]]) -> List[str]:
 
         try:
             root.bind_all(combo, handler)
-        except tk.TclError:
+        except (tk.TclError, AttributeError):
+            # A stubbed Tk in tests has no bind_all; the shortcut is cosmetic.
             continue
         installed.append(combo)
     return installed
@@ -121,22 +149,26 @@ def bind_shortcuts(root, commands: Dict[str, Callable[[], None]]) -> List[str]:
 
 def build_menubar(root, actions: Dict[str, Callable[[], None]],
                   recent_files: Optional[List[str]] = None,
-                  on_open_recent: Optional[Callable[[str], None]] = None):
+                  on_open_recent: Optional[Callable[[str], None]] = None,
+                  theme=None):
     """Create and attach the menu bar, returning it.
 
     ``actions`` uses flat keys (``"open"``, ``"quit"``, ``"about"`` ...), so the
     GUI only has to provide callables and stays free of menu plumbing.
     """
-    menubar = tk.Menu(root)
+    if theme is None:
+        from ui.theme import Theme as theme  # local import: tests stub tkinter
+    style = menu_style(theme)
+    menubar = tk.Menu(root, **style)
 
     def accel(combo: str) -> str:
         return format_shortcut(combo) if combo in SHORTCUTS else ""
 
-    file_menu = tk.Menu(menubar, tearoff=0)
+    file_menu = tk.Menu(menubar, tearoff=0, **style)
     file_menu.add_command(label="Открыть файл…",
                           accelerator=accel("<Control-o>"),
                           command=actions.get("open"))
-    recent_menu = tk.Menu(file_menu, tearoff=0)
+    recent_menu = tk.Menu(file_menu, tearoff=0, **style)
     recent = [path for path in (recent_files or []) if path]
     if recent:
         for path in recent:
@@ -162,7 +194,7 @@ def build_menubar(root, actions: Dict[str, Callable[[], None]],
                           command=actions.get("quit"))
     menubar.add_cascade(label="Файл", menu=file_menu)
 
-    process_menu = tk.Menu(menubar, tearoff=0)
+    process_menu = tk.Menu(menubar, tearoff=0, **style)
     process_menu.add_command(label="Запустить (активная вкладка)",
                              accelerator=accel("<Control-Return>"),
                              command=actions.get("run"))
@@ -175,7 +207,7 @@ def build_menubar(root, actions: Dict[str, Callable[[], None]],
                              command=actions.get("reset"))
     menubar.add_cascade(label="Обработка", menu=process_menu)
 
-    service_menu = tk.Menu(menubar, tearoff=0)
+    service_menu = tk.Menu(menubar, tearoff=0, **style)
     service_menu.add_command(label="Проверка системы",
                              accelerator=accel("<F5>"),
                              command=actions.get("system_check"))
@@ -192,7 +224,7 @@ def build_menubar(root, actions: Dict[str, Callable[[], None]],
                              command=actions.get("noise_check"))
     menubar.add_cascade(label="Сервис", menu=service_menu)
 
-    help_menu = tk.Menu(menubar, tearoff=0)
+    help_menu = tk.Menu(menubar, tearoff=0, **style)
     help_menu.add_command(label="Горячие клавиши",
                           accelerator=accel("<F1>"),
                           command=actions.get("shortcuts"))
