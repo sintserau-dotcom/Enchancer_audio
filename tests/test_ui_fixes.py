@@ -16,82 +16,145 @@ import unittest
 
 # ui.gui imports tkinter at module level; provide a minimal stub when Tk is not
 # installed (Linux CI, headless containers).
+_STUB_INSTALLED = []
+_STUB_KEYS = ("tkinter", "tkinter.ttk", "tkinter.filedialog",
+              "tkinter.messagebox", "tkinter.scrolledtext")
+_SAVED_MODULES, _SAVED_BINDINGS = {}, {}
+
+
+def _rebind_ui():
+    """Point ui.gui / ui.theme at whatever tkinter is installed right now.
+
+    Both modules bind tkinter at import time, so after the stub is removed they
+    would still hold the fake widgets. Importlib.reload() cannot be used here:
+    it re-imports tkinter, which raises when no real Tk is installed. Rebinding
+    the two module-level names is enough for these tests.
+    """
+    tk = sys.modules.get("tkinter")
+    if tk is None:
+        return
+    ttk = sys.modules.get("tkinter.ttk")
+    theme = sys.modules.get("ui.theme")
+    if theme is not None:
+        theme.ttk = ttk
+    gui = sys.modules.get("ui.gui")
+    if gui is not None:
+        gui.tk = tk
+        gui.ttk = ttk
+        gui.Theme = getattr(theme, "Theme", gui.Theme)
+
+
+def setUpModule():
+    """Give this module a stub, and only this module.
+
+    The stub used to be installed at import time and left in sys.modules for
+    good. Any module imported afterwards inherited it, so test_gui_smoke and
+    test_gui_layout -- which need a real Tk or expect to skip -- failed with
+    "object of type 'NoneType' has no len()" whenever the two shared a process.
+    """
+    if "tkinter" in sys.modules:
+        return  # a real Tk is present; keep it and use the stubs below only
+    for key in _STUB_KEYS:
+        _SAVED_MODULES[key] = sys.modules.get(key)
+    _install_stub()
+    _STUB_INSTALLED.append(True)
+    _rebind_ui()
+
+
+def tearDownModule():
+    if not _STUB_INSTALLED:
+        return
+    for key, saved in _SAVED_MODULES.items():
+        if saved is None:
+            # On a machine without tkinter the module list holds our stub; drop
+            # it entirely instead of restoring the stub object. Keeping it left
+            # the fake widgets in place for every later module.
+            sys.modules.pop(key, None)
+        else:
+            sys.modules[key] = saved
+    _SAVED_MODULES.clear()
+    _rebind_ui()
+
+
 try:  # pragma: no cover - depends on the interpreter build
     import tkinter  # noqa: F401
 except Exception:  # pragma: no cover
-    stub = types.ModuleType("tkinter")
 
-    class _TclError(Exception):
-        pass
+    def _install_stub():
+        """Build the fake tkinter used when the interpreter has none."""
+        stub = types.ModuleType("tkinter")
 
-    class _Widget:
-        def __init__(self, *a, **kw):
+        class _TclError(Exception):
             pass
 
-        def __getattr__(self, name):
-            return lambda *a, **kw: None
+        class _Widget:
+            def __init__(self, *a, **kw):
+                pass
 
-    class _Var:
-        def __init__(self, value=None, master=None, **kw):
-            self._v = value
-            self._traces = []
+            def __getattr__(self, name):
+                return lambda *a, **kw: None
 
-        def get(self):
-            return self._v
+        class _Var:
+            def __init__(self, value=None, master=None, **kw):
+                self._v = value
+                self._traces = []
 
-        def set(self, value):
-            self._v = value
-            for callback in self._traces:
-                callback()
+            def get(self):
+                return self._v
 
-        # Real tkinter variables expose trace_add since Python 3.6; the GUI
-        # enables and disables the noise-gate sliders through it, so the stub
-        # has to provide it or the import-time call fails.
-        def trace_add(self, mode, callback):
-            self._traces.append(lambda *a, **kw: callback(*a, **kw))
-            return "trace"
+            def set(self, value):
+                self._v = value
+                for callback in self._traces:
+                    callback()
 
-    stub.Tk = _Widget
-    stub.TclError = _TclError
-    stub.Menu = _Widget
-    for name in ("StringVar", "DoubleVar", "BooleanVar", "IntVar"):
-        setattr(stub, name, _Var)
-    for const, value in dict(
-        END="end", EW="ew", NS="ns", NSEW="nsew", W="w", E="e", N="n", S="s",
-        LEFT="left", RIGHT="right", BOTH="both", X="x", Y="y",
-        NORMAL="normal", DISABLED="disabled", HORIZONTAL="horizontal",
-        WORD="word", CENTER="center", ANCHOR="anchor",
-    ).items():
-        setattr(stub, const, value)
+            # Real tkinter variables expose trace_add since Python 3.6; the GUI
+            # enables and disables the noise-gate sliders through it, so the stub
+            # has to provide it or the import-time call fails.
+            def trace_add(self, mode, callback):
+                self._traces.append(lambda *a, **kw: callback(*a, **kw))
+                return "trace"
 
-    ttk = types.ModuleType("tkinter.ttk")
-    for name in ("Frame", "Label", "Button", "Entry", "Notebook", "LabelFrame",
-                 "Scale", "Spinbox", "Progressbar", "Checkbutton",
-                 "Radiobutton", "Style", "Combobox"):
-        setattr(ttk, name, _Widget)
-    stub.ttk = ttk
+        stub.Tk = _Widget
+        stub.TclError = _TclError
+        stub.Menu = _Widget
+        for name in ("StringVar", "DoubleVar", "BooleanVar", "IntVar"):
+            setattr(stub, name, _Var)
+        for const, value in dict(
+            END="end", EW="ew", NS="ns", NSEW="nsew", W="w", E="e", N="n", S="s",
+            LEFT="left", RIGHT="right", BOTH="both", X="x", Y="y",
+            NORMAL="normal", DISABLED="disabled", HORIZONTAL="horizontal",
+            WORD="word", CENTER="center", ANCHOR="anchor",
+        ).items():
+            setattr(stub, const, value)
 
-    filedialog = types.ModuleType("tkinter.filedialog")
-    filedialog.askopenfilename = lambda **kw: ""
-    filedialog.asksaveasfilename = lambda **kw: ""
-    filedialog.askdirectory = lambda **kw: ""
-    stub.filedialog = filedialog
+        ttk = types.ModuleType("tkinter.ttk")
+        for name in ("Frame", "Label", "Button", "Entry", "Notebook", "LabelFrame",
+                     "Scale", "Spinbox", "Progressbar", "Checkbutton",
+                     "Radiobutton", "Style", "Combobox"):
+            setattr(ttk, name, _Widget)
+        stub.ttk = ttk
 
-    messagebox = types.ModuleType("tkinter.messagebox")
-    messagebox.showinfo = messagebox.showwarning = messagebox.showerror = (
-        lambda *a, **kw: None)
-    messagebox.askyesno = lambda *a, **kw: True
-    stub.messagebox = messagebox
+        filedialog = types.ModuleType("tkinter.filedialog")
+        filedialog.askopenfilename = lambda **kw: ""
+        filedialog.asksaveasfilename = lambda **kw: ""
+        filedialog.askdirectory = lambda **kw: ""
+        stub.filedialog = filedialog
 
-    scrolled = types.ModuleType("tkinter.scrolledtext")
-    scrolled.ScrolledText = _Widget
-    stub.scrolledtext = scrolled
+        messagebox = types.ModuleType("tkinter.messagebox")
+        messagebox.showinfo = messagebox.showwarning = messagebox.showerror = (
+            lambda *a, **kw: None)
+        messagebox.askyesno = lambda *a, **kw: True
+        stub.messagebox = messagebox
 
-    sys.modules["tkinter"] = stub
-    sys.modules["tkinter.ttk"] = ttk
-    sys.modules["tkinter.filedialog"] = filedialog
-    sys.modules["tkinter.messagebox"] = messagebox
-    sys.modules["tkinter.scrolledtext"] = scrolled
+        scrolled = types.ModuleType("tkinter.scrolledtext")
+        scrolled.ScrolledText = _Widget
+        stub.scrolledtext = scrolled
+
+        sys.modules["tkinter"] = stub
+        sys.modules["tkinter.ttk"] = ttk
+        sys.modules["tkinter.filedialog"] = filedialog
+        sys.modules["tkinter.messagebox"] = messagebox
+        sys.modules["tkinter.scrolledtext"] = scrolled
 
 
 class _Label:

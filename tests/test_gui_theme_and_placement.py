@@ -87,6 +87,7 @@ def _install_stub():
             self._traces.append(lambda *a, **kw: callback(*a, **kw))
             return "trace"
 
+    stub._enchancer_placement_record = _REC
     stub.Tk = _Widget
     stub.TclError = _TclError
     stub.Menu = _Widget
@@ -155,10 +156,66 @@ def _install_stub():
     sys.modules["tkinter.scrolledtext"] = scrolled
 
 
-try:  # pragma: no cover - depends on the interpreter build
-    import tkinter  # noqa: F401
-except Exception:  # pragma: no cover
+# The recorder is installed unconditionally. Letting a real Tk take over on
+# machines that have one made these tests behave differently per platform: on
+# the Windows CI runner a bare ``tk.StringVar()`` raised "Too early to create
+# variable: no default root window", so the placement test errored only there.
+# What is under test is which widgets get placed, which does not need a display,
+# and a recording double observes it identically everywhere.
+_STUB_KEYS = ("tkinter", "tkinter.ttk", "tkinter.filedialog",
+              "tkinter.messagebox", "tkinter.scrolledtext")
+
+
+def _bind_gui_to_stub():
+    """Point ``ui.gui`` at the fresh stub installed by setUpModule.
+
+    ``ui.gui`` binds ``tkinter``, ``ttk`` and ``ToolTip`` at import time. If
+    another test module imported it first, it keeps using that module's stub,
+    which records nothing -- the assertions then see an empty record and fail
+    only when the modules share a process. Rebinding the class attributes is
+    enough and avoids re-importing ``ui.gui`` (which carries settings state).
+    """
+    stub_ttk = sys.modules["tkinter.ttk"]
+    if "ui.gui" in sys.modules:
+        gui = sys.modules["ui.gui"]
+        for attr, value in (("tk", sys.modules["tkinter"]), ("ttk", stub_ttk)):
+            _SAVED_BINDINGS[f"ui.gui.{attr}"] = gui.__dict__.get(attr)
+            setattr(gui, attr, value)
+    if "ui.theme" in sys.modules:
+        theme = sys.modules["ui.theme"]
+        _SAVED_BINDINGS["ui.theme.ttk"] = theme.__dict__.get("ttk")
+        theme.ttk = stub_ttk
+
+
+def setUpModule():
+    # Install the recorder only for the duration of this module. Replacing
+    # sys.modules["tkinter"] for good left the stub in place for every module
+    # imported afterwards in the same process, which made test_gui_layout fail
+    # with "object of type 'NoneType' has no len()" when the two ran together.
+    global _SAVED_MODULES
+    _SAVED_MODULES = {key: sys.modules.get(key) for key in _STUB_KEYS}
     _install_stub()
+    _bind_gui_to_stub()
+
+
+def tearDownModule():
+    # Hand the real modules back, otherwise a following test module inherits
+    # this stub through ui.gui / ui.theme and fails on a missing real Tk.
+    for dotted, saved in _SAVED_BINDINGS.items():
+        module_name, attr = dotted.rsplit(".", 1)
+        module = sys.modules.get(module_name)
+        if module is not None:
+            setattr(module, attr, saved)
+    _SAVED_BINDINGS.clear()
+    for key, saved in _SAVED_MODULES.items():
+        if saved is None:
+            sys.modules.pop(key, None)
+        else:
+            sys.modules[key] = saved
+
+
+_SAVED_MODULES = {}
+_SAVED_BINDINGS = {}
 
 
 class FilePickerButtonsTest(unittest.TestCase):
