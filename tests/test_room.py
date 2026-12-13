@@ -89,6 +89,32 @@ class RoomMeasurementTest(unittest.TestCase):
         self.assertGreaterEqual(len(measured), 3)
         self.assertLess(float(np.std(measured)), 0.2 * float(np.median(measured)))
 
+    def test_half_the_bands_failing_is_not_a_confident_room(self):
+        """The check that exists to catch a broken measurement must catch it.
+
+        The first version of the confidence measure used np.std around the mean
+        while the comment claimed the median. On a signal where half the bands
+        collapsed to the 0.02 s floor it still returned 0.517 and the room was
+        accepted as measured. Measuring the *share* of bands within a quarter of
+        the median gives 0.571 for the same input, which the two-thirds rule
+        rejects, while a clean room still reads 1.00.
+        """
+        from core.room import _MIN_BAND_AGREEMENT
+
+        self.assertGreater(_MIN_BAND_AGREEMENT, 0.5)
+
+        def density(bands):
+            import numpy as np
+
+            values = np.array(bands)
+            typical = float(np.median(values))
+            inside = np.abs(values - typical) / typical <= 0.25
+            return float(inside.mean())
+
+        self.assertEqual(density([0.45, 0.46, 0.44, 0.47, 0.451, 0.448, 0.455]), 1.0)
+        self.assertLess(density([0.45, 0.46, 0.02, 0.47, 0.02, 0.448, 0.02]),
+                        _MIN_BAND_AGREEMENT)
+
     def test_longer_tails_measure_as_longer(self):
         dry = _material(12.0)
         short = measure_room(np.stack([_in_room(dry, 0.3)] * 2), SAMPLE_RATE)

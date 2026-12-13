@@ -1,0 +1,71 @@
+name: Android
+
+# The Android build runs here rather than in the development sandbox because
+# Gradle, Maven Central and the Android SDK are not reachable there. Actions has
+# open network access, so it assembles the APK and runs the port's tests against
+# the Python reference.
+on:
+  push:
+    paths:
+      - "android/**"
+      - "core/room.py"
+      - "core/limiter.py"
+      - ".github/workflows/android.yml"
+  pull_request:
+    paths:
+      - "android/**"
+      - "core/room.py"
+      - "core/limiter.py"
+      - ".github/workflows/android.yml"
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      # The reference file is generated, so a stale one is a real risk: if the
+      # Python implementation changes and the reference is not regenerated, the
+      # port would keep passing against numbers nobody produces any more.
+      - name: Regenerate the reference and fail if it changed
+        run: |
+          python -m pip install --quiet numpy scipy
+          python android/reference/make_reference.py
+          python android/reference/make_wet.py
+          git diff --exit-code android/app/src/test/resources/reference.json
+
+      - name: Run unit tests
+        working-directory: android
+        run: |
+          # The Gradle wrapper jar cannot be committed (it is a binary blob the
+          # project does not otherwise need to vendor), so a distribution is
+          # installed here and `gradle` is used directly.
+          GRADLE_VERSION=8.9
+          curl -sSL -o gradle.zip \
+            "https://services.gradle.org/distributions/gradle-${GRADLE_VERSION}-bin.zip"
+          unzip -q gradle.zip
+          ./gradle-${GRADLE_VERSION}/bin/gradle --no-daemon testDebugUnitTest
+
+      - name: Assemble the debug APK
+        working-directory: android
+        run: |
+          GRADLE_VERSION=8.9
+          ./gradle-${GRADLE_VERSION}/bin/gradle --no-daemon assembleDebug
+
+      - name: Upload the APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: enchancer-audio-debug
+          path: android/app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
