@@ -811,11 +811,31 @@ class AudioEnhancerGUI:
         cb2.grid(row=2, columnspan=4, sticky=tk.W, pady=3)
         ToolTip(cb2, "Заглушает тишину между звуками")
 
-        self._slider_row(pf, 3, "Порог (дБ):", self.gate_threshold, -80, -10,
-                         "Ниже порог — мягче: -70 дБ\n-50 дБ — средне, -30 дБ — агрессивно")
+        gate_threshold_scale = self._slider_row(
+            pf, 3, "Порог (дБ):", self.gate_threshold, -80, -10,
+            "Ниже порог — мягче: -70 дБ\n-50 дБ — средне, -30 дБ — агрессивно")
+
+        # Presets have always written gate_ratio (2..5 depending on the preset)
+        # and the restorer has always used it, but the tab never showed it, so
+        # picking a preset silently changed a value the user could not see or
+        # change back. It is on screen now.
+        gate_ratio_scale = self._slider_row(
+            pf, 4, "Глубина гейта:", self.gate_ratio, 1, 10,
+            "Насколько сильно тихие места уходят вниз после порога:\n"
+            "1 = гейт выключен по факту, 4–5 = уверенно режет паузы")
+
+        # Both gate sliders do nothing while the gate is off, so they follow the
+        # checkbox instead of inviting the user to move a dead control.
+        def _sync_gate_state(*_a):
+            state = tk.NORMAL if self.gate_enabled.get() else tk.DISABLED
+            for scale in (gate_threshold_scale, gate_ratio_scale):
+                scale.configure(state=state)
+
+        self.gate_enabled.trace_add("write", _sync_gate_state)
+        _sync_gate_state()
 
         cb3 = ttk.Checkbutton(pf, text="Статическое ослабление сибилянтов", variable=self.deesser)
-        cb3.grid(row=4, columnspan=4, sticky=tk.W, pady=3)
+        cb3.grid(row=5, columnspan=4, sticky=tk.W, pady=3)
         ToolTip(cb3, "Постоянный срез около 7 кГц на 4 дБ; сибилянты динамически не обнаруживаются.")
 
         # Подсказка
@@ -846,6 +866,7 @@ class AudioEnhancerGUI:
 
         ttk.Label(parent, textvariable=var, width=6,
                   style="Val.TLabel").grid(row=row, column=2, padx=4)
+        return sl
 
     def _build_file_picker(self, parent, title="  📁  Файлы  "):
         """Input/output selector shared by the restore and enhance tabs.
@@ -871,8 +892,12 @@ class AudioEnhancerGUI:
             ToolTip(lbl, tip)
             ttk.Entry(ff, textvariable=var).grid(
                 row=row, column=1, padx=6, sticky=tk.EW)
-            ToolTip(ttk.Button(ff, text="…", width=4, command=command),
-                    "Выбрать файл")
+            # The button used to be created inside the ToolTip call and never
+            # placed, so both tabs showed a text field with no way to open a
+            # file dialog: the buttons existed but occupied no space.
+            browse = ttk.Button(ff, text="…", width=4, command=command)
+            browse.grid(row=row, column=2, padx=(0, 6))
+            ToolTip(browse, tip)
         return ff
 
     # ═══════════════════════════════════════════
