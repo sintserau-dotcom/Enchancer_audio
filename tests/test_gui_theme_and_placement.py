@@ -569,6 +569,47 @@ class PageResolutionTest(unittest.TestCase):
         self.assertEqual(legacy[5], "mix")
 
 
+class LayoutStructureTest(unittest.TestCase):
+    """The window must not be a row of nine tabs with nothing under it."""
+
+    @classmethod
+    def setUpClass(cls):
+        from ui import gui
+
+        cls.gui = gui
+
+    def test_groups_cover_every_page_exactly_once(self):
+        pages = [page[2] for page in self.gui.AudioEnhancerGUI.PAGES]
+        grouped = [key for _title, keys in self.gui.AudioEnhancerGUI.GROUPS
+                   for key in keys]
+        self.assertEqual(sorted(grouped), sorted(pages))
+        self.assertEqual(len(grouped), len(set(grouped)),
+                         "a page listed in two groups would open twice")
+
+    def test_there_are_fewer_groups_than_pages(self):
+        # The whole point of grouping: eight or nine tabs is a warehouse, and
+        # the reader cannot hold that many options in one glance.
+        self.assertLessEqual(len(self.gui.AudioEnhancerGUI.GROUPS), 5)
+        self.assertGreater(len(self.gui.AudioEnhancerGUI.PAGES),
+                           len(self.gui.AudioEnhancerGUI.GROUPS))
+
+    def test_every_group_has_a_glyph_and_a_label(self):
+        for title, keys in self.gui.AudioEnhancerGUI.GROUPS:
+            with self.subTest(group=title):
+                self.assertTrue(keys)
+                # A bare word in a tab reads as a label; a glyph in front of
+                # it reads as an icon, which is what the row is scanning for.
+                self.assertFalse(title[0].isalnum(),
+                                 f"group {title!r} has no leading glyph")
+
+    def test_pages_keep_the_legacy_flat_order(self):
+        # Settings files written before the grouping stored an int index into
+        # this order. Reordering PAGES would silently reopen the wrong page.
+        pages = [page[2] for page in self.gui.AudioEnhancerGUI.PAGES]
+        self.assertEqual(pages[:3], ["restore", "enhance", "auto_master"])
+        self.assertEqual(pages[-1], "system")
+
+
 class _FakeRoot:
     def configure(self, **kw):
         pass

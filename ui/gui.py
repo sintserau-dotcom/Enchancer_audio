@@ -963,10 +963,12 @@ class AudioEnhancerGUI:
         for group_title, keys in self.GROUPS:
             outer = ttk.Frame(nb)
             nb.add(outer, text=group_title)
-            # One sub-notebook per group; a group with a single page still gets
-            # one so every page keeps the same parent type and the existing
-            # per-tab code paths (pack inside the frame) stay valid.
             if len(keys) == 1:
+                # A one-page group puts the page straight into the tab, so it
+                # has to be placed before its children are built. Placing it
+                # afterwards (as an earlier version did) still "works" in Tk,
+                # but the page built its widgets against an unmapped parent and
+                # inherited a zero-sized geometry for the first paint.
                 host = outer
                 sub = None
             else:
@@ -975,23 +977,19 @@ class AudioEnhancerGUI:
                 sub = host
             for key in keys:
                 # Every page of a group maps to its notebook, not just the
-                # first one: _current_page asks for the page's group and the
-                # grouped key has to be found from the page name.
+                # first one: _current_page asks for the page's group and has to
+                # find the sub-notebook from any page name in it.
                 self._subbooks[key] = sub
             for key in keys:
-                frame = ttk.Frame(host if host is outer else host)
+                frame = ttk.Frame(host)
                 setattr(self, attr_for[key], frame)
                 self._page_frames[key] = frame
-                if len(keys) > 1:
-                    host.add(frame, text=title_for[key])
+                if sub is not None:
+                    sub.add(frame, text=title_for[key])
+                else:
+                    frame.pack(fill=tk.BOTH, expand=True, padx=12,
+                               pady=(10, 0))
                 builders[key]()
-
-        # A page that is the only member of its group is not inside a
-        # sub-notebook, so give it the same breathing room the others get.
-        for key, group_keys in ((k, g) for _, g in self.GROUPS for k in g):
-            if len(group_keys) == 1:
-                self._page_frames[key].pack(fill=tk.BOTH, expand=True,
-                                            padx=12, pady=(10, 0))
 
         # ── Action bar: the primary action never scrolls away ──
         self.action_bar = ttk.Frame(self.root, style="ActionBar.TFrame")
