@@ -493,6 +493,82 @@ class GeometryHelperTest(unittest.TestCase):
         self.assertFalse(self.gui._uses_grid(child))
 
 
+class PageResolutionTest(unittest.TestCase):
+    """Actions must follow the page name, not a notebook index.
+
+    The old code mapped "run" to tab 0/1/2/4/5. Those numbers stopped meaning
+    anything once nine flat tabs became four groups: index 1 is now a whole
+    group, so Ctrl+Enter would have started the wrong job on the wrong page.
+    """
+
+    class _Notebook:
+        def __init__(self, current=0):
+            self.current = current
+
+        def index(self, which=None):
+            return self.current
+
+        def select(self, which=None):
+            if which is None:
+                return self.current
+            self.current = which
+
+    class _SubNotebook(_Notebook):
+        pass
+
+    def _app(self, group_index, sub_index=0):
+        from ui import gui
+
+        app = gui.AudioEnhancerGUI.__new__(gui.AudioEnhancerGUI)
+        app.notebook = self._Notebook(group_index)
+        subs = {}
+        for _title, keys in app.GROUPS:
+            if len(keys) > 1:
+                subs[keys[0]] = self._SubNotebook(sub_index)
+        app._subbooks = subs
+        return app
+
+    def test_each_group_resolves_to_its_page(self):
+        from ui import gui
+
+        expected = {
+            ("🛠 Обработка", 0): "restore",
+            ("🛠 Обработка", 1): "enhance",
+            ("🛠 Обработка", 2): "auto_master",
+            ("🎧 Прослушивание", 0): "player",
+            ("🎧 Прослушивание", 1): "ai",
+            ("🎧 Прослушивание", 2): "mix",
+            ("🔬 Инструменты", 0): "analyze",
+            ("🔬 Инструменты", 1): "antidetect",
+            ("⚙ Система", 0): "system",
+        }
+        by_title = {title: index for index, (title, _k) in enumerate(gui.AudioEnhancerGUI.GROUPS)}
+        for (title, sub_index), page in expected.items():
+            with self.subTest(page=page):
+                app = self._app(by_title[title], sub_index)
+                self.assertEqual(app._current_page(), page)
+
+    def test_a_single_page_group_ignores_the_sub_index(self):
+        from ui import gui
+
+        system_index = next(i for i, (t, _k) in enumerate(gui.AudioEnhancerGUI.GROUPS)
+                            if "Система" in t)
+        app = self._app(system_index, sub_index=7)
+        self.assertEqual(app._current_page(), "system")
+
+    def test_a_legacy_index_still_opens_a_page(self):
+        from ui import gui
+
+        # Older settings stored notebook indices from the nine-tab layout.
+        # They have to keep meaning the same page, so the flat order in PAGES
+        # is part of the contract, not an implementation detail.
+        legacy = [p[2] for p in gui.AudioEnhancerGUI.PAGES]
+        self.assertEqual(legacy[:6],
+                         ["restore", "enhance", "auto_master", "player",
+                          "ai", "mix"])
+        self.assertEqual(legacy[5], "mix")
+
+
 class _FakeRoot:
     def configure(self, **kw):
         pass

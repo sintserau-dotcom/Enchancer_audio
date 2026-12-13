@@ -237,13 +237,8 @@ class AudioEnhancerGUI:
         self._rebuild_menubar()
         self._install_shortcuts()
         self._install_drag_and_drop()
-        # Restore the tab the user was on, so a restart continues the workflow.
-        try:
-            saved_tab = int(self._settings.get("active_tab", 0))
-            if 0 <= saved_tab < len(self.notebook.tabs()):
-                self.notebook.select(saved_tab)
-        except Exception:
-            pass
+        # Restore the page the user was on, so a restart continues the workflow.
+        self._restore_active_page(self._settings.get("active_tab"))
         if self._settings_store.error:
             self._status(self._settings_store.error, Theme.WARN)
         self.root.protocol("WM_DELETE_WINDOW", self._on_close)
@@ -465,7 +460,10 @@ class AudioEnhancerGUI:
         except Exception:
             pass
         try:
-            snapshot["active_tab"] = self.notebook.index(self.notebook.select())
+            # The page name, not the notebook index: with grouping, index 1 is
+            # a whole group ("Прослушивание"), so a stored number would reopen
+            # the wrong page after a restart.
+            snapshot["active_tab"] = self._current_page()
         except Exception:
             pass
         return snapshot
@@ -578,38 +576,99 @@ class AudioEnhancerGUI:
         except Exception:
             return 0
 
+    def _current_page(self):
+        """Name of the page the user is looking at ("restore", "enhance", ...).
+
+        The old code keyed these actions off the notebook index, which worked
+        only while there were nine flat tabs: page 0 was restore, page 5 was
+        mix. Grouping the pages made those numbers meaningless - index 1 is now
+        a whole group, not "enhance" - so the key is the page name, which
+        survives any regrouping.
+        """
+        try:
+            group_index = self.notebook.index(self.notebook.select())
+            _group_title, keys = self.GROUPS[group_index]
+            if len(keys) == 1:
+                return keys[0]
+            sub = self._subbooks.get(keys[0])
+            if sub is None:
+                return keys[0]
+            return keys[sub.index(sub.select())]
+        except Exception:
+            LOGGER.debug("Could not resolve the active page", exc_info=True)
+            return "restore"
+
+    def _show_page(self, name):
+        """Open the group (and sub-tab) that holds page ``name``."""
+        for group_index, (_title, keys) in enumerate(self.GROUPS):
+            if name not in keys:
+                continue
+            self.notebook.select(group_index)
+            if len(keys) > 1:
+                sub = self._subbooks.get(name)
+                if sub is not None:
+                    sub.select(keys.index(name))
+            return True
+        return False
+
+    def _restore_active_page(self, saved):
+        """Accept a page name, and a legacy tab index from older settings.
+
+        Settings written before the pages were grouped stored an int. Those
+        files are still on disk, so the old numbering is translated once
+        instead of being dropped and surprising the user with a jump to the
+        first tab.
+        """
+        if isinstance(saved, str) and saved:
+            try:
+                self._show_page(saved)
+            except Exception:
+                LOGGER.debug("Could not reopen page %r", saved, exc_info=True)
+            return
+        if isinstance(saved, int) and not isinstance(saved, bool):
+            legacy = [page[2] for page in self.PAGES]
+            if 0 <= saved < len(legacy):
+                try:
+                    self._show_page(legacy[saved])
+                except Exception:
+                    LOGGER.debug("Could not reopen legacy tab %r", saved,
+                                 exc_info=True)
+
     def _run_current_tab(self):
-        """Start processing for whichever tab is open."""
+        """Start processing for whichever page is open."""
         handlers = {
-            0: self._do_restore,
-            1: self._do_enhance,
-            2: self._do_auto_master,
-            4: self._do_ai,
-            5: self._save_mix,
+            "restore": self._do_restore,
+            "enhance": self._do_enhance,
+            "auto_master": self._do_auto_master,
+            "ai": self._do_ai,
+            "mix": self._save_mix,
         }
-        handler = handlers.get(self._current_tab_index())
+        page = self._current_page()
+        handler = handlers.get(page)
         if handler is None:
-            self._status("На этой вкладке нет действия «Запустить»", Theme.WARN)
+            self._status("На этой странице нет действия «Запустить»",
+                         Theme.WARN)
             return
         handler()
 
     def _save_current_tab(self):
-        handlers = {0: self._do_restore, 1: self._do_enhance,
-                    2: self._do_auto_master, 5: self._save_mix}
-        handler = handlers.get(self._current_tab_index())
+        handlers = {"restore": self._do_restore, "enhance": self._do_enhance,
+                    "auto_master": self._do_auto_master, "mix": self._save_mix}
+        handler = handlers.get(self._current_page())
         if handler is None:
-            self._status("Эта вкладка не сохраняет файл", Theme.WARN)
+            self._status("Эта страница не сохраняет файл", Theme.WARN)
             return
         handler()
 
     def _reset_current_tab(self):
-        index = self._current_tab_index()
-        if index == 1:
+        page = self._current_page()
+        if page == "enhance":
             self._reset_enhance()
-        elif index == 0:
+        elif page == "restore":
             self._reset_restore()
         else:
-            self._status("Сброс доступен на вкладках обработки", Theme.WARN)
+            self._status("Сброс доступен на страницах восстановления и "
+                         "улучшения", Theme.WARN)
 
     def _cancel_current_task(self):
         """Ask every running worker to stop at its next checkpoint.
@@ -855,9 +914,13 @@ class AudioEnhancerGUI:
         ("restore_frame", "🧹 Восстановление", "restore", "🛠 Обработка"),
         ("enhance_frame", "✨ Улучшение", "enhance", "🛠 Обработка"),
         ("auto_master_frame", "🎚 Автомастеринг", "auto_master", "🛠 Обработка"),
+        # Order matches the old flat row exactly: settings written before the
+        # regrouping stored an int here, and _restore_active_page translates it
+        # through this list. Swapping two entries would silently reopen the
+        # wrong page for anyone with an older settings file.
         ("player_frame", "🎧 Плеер A/B", "player", "🎧 Прослушивание"),
-        ("mix_frame", "🎛 Сведение", "mix", "🎧 Прослушивание"),
         ("ai_frame", "🤖 AI Стемы", "ai", "🎧 Прослушивание"),
+        ("mix_frame", "🎛 Сведение", "mix", "🎧 Прослушивание"),
         ("analyze_frame", "🔍 Анализ", "analyze", "🔬 Инструменты"),
         ("ad_frame", "✨ Постобработка", "antidetect", "🔬 Инструменты"),
         ("system_frame", "🧪 Система", "system", "⚙ Система"),
@@ -865,7 +928,7 @@ class AudioEnhancerGUI:
 
     GROUPS = [
         ("🛠 Обработка", ("restore", "enhance", "auto_master")),
-        ("🎧 Прослушивание", ("player", "mix", "ai")),
+        ("🎧 Прослушивание", ("player", "ai", "mix")),
         ("🔬 Инструменты", ("analyze", "antidetect")),
         ("⚙ Система", ("system",)),
     ]
@@ -905,11 +968,16 @@ class AudioEnhancerGUI:
             # per-tab code paths (pack inside the frame) stay valid.
             if len(keys) == 1:
                 host = outer
-                self._subbooks[keys[0]] = None
+                sub = None
             else:
                 host = ttk.Notebook(outer)
                 host.pack(fill=tk.BOTH, expand=True, padx=12, pady=(10, 0))
-                self._subbooks[keys[0]] = host
+                sub = host
+            for key in keys:
+                # Every page of a group maps to its notebook, not just the
+                # first one: _current_page asks for the page's group and the
+                # grouped key has to be found from the page name.
+                self._subbooks[key] = sub
             for key in keys:
                 frame = ttk.Frame(host if host is outer else host)
                 setattr(self, attr_for[key], frame)
@@ -1117,7 +1185,7 @@ class AudioEnhancerGUI:
     #  TAB 2 — УЛУЧШЕНИЕ (REALTIME EQ)
     # ═══════════════════════════════════════════
     def _tab_enhance(self):
-        c = ttk.Frame(self.enhance_frame, padding=16)
+        c = ttk.Frame(self.enhance_frame, padding=(18, 14, 18, 12))
         c.pack(fill=tk.BOTH, expand=True)
         c.columnconfigure(0, weight=1)
 
@@ -1244,7 +1312,7 @@ class AudioEnhancerGUI:
         self._tick_rteq()
 
     def _tab_auto_master(self):
-        c = ttk.Frame(self.auto_master_frame, padding=16)
+        c = ttk.Frame(self.auto_master_frame, padding=(18, 14, 18, 12))
         c.pack(fill=tk.BOTH, expand=True)
         c.columnconfigure(1, weight=1)
 
@@ -1727,7 +1795,7 @@ class AudioEnhancerGUI:
     #  TAB 3 — ПЛЕЕР A/B
     # ═══════════════════════════════════════════
     def _tab_player(self):
-        c = ttk.Frame(self.player_frame, padding=16)
+        c = ttk.Frame(self.player_frame, padding=(18, 14, 18, 12))
         c.pack(fill=tk.BOTH, expand=True)
 
         ttk.Label(c, text="Плеер и сравнение A/B",
@@ -1913,7 +1981,7 @@ class AudioEnhancerGUI:
     #  TAB 4 — AI СТЕМЫ
     # ═══════════════════════════════════════════
     def _tab_ai(self):
-        c = ttk.Frame(self.ai_frame, padding=16)
+        c = ttk.Frame(self.ai_frame, padding=(18, 14, 18, 12))
         c.pack(fill=tk.BOTH, expand=True)
         # Не импортируем torch при построении GUI: он тяжёлый, а устройство
         # определяется в фоновом потоке непосредственно перед разделением.
@@ -2037,7 +2105,7 @@ class AudioEnhancerGUI:
             pass
 
     def _tab_mix(self):
-        c = ttk.Frame(self.mix_frame, padding=16)
+        c = ttk.Frame(self.mix_frame, padding=(18, 14, 18, 12))
         c.pack(fill=tk.BOTH, expand=True)
 
         ttk.Label(c, text="Сведение стемов",
@@ -2138,7 +2206,7 @@ class AudioEnhancerGUI:
     #  TAB 6 — АНАЛИЗ
     # ═══════════════════════════════════════════
     def _tab_analyze(self):
-        c = ttk.Frame(self.analyze_frame, padding=16)
+        c = ttk.Frame(self.analyze_frame, padding=(18, 14, 18, 12))
         c.pack(fill=tk.BOTH, expand=True)
 
         ttk.Label(c, text="Умный анализ трека",
@@ -2183,7 +2251,7 @@ class AudioEnhancerGUI:
     #  TAB 7 — ДОПОЛНИТЕЛЬНАЯ ПОСТОБРАБОТКА
     # ═══════════════════════════════════════════
     def _tab_antidetect(self):
-        c = ttk.Frame(self.ad_frame, padding=16)
+        c = ttk.Frame(self.ad_frame, padding=(18, 14, 18, 12))
         c.pack(fill=tk.BOTH, expand=True)
 
         ttk.Label(c, text="Дополнительная постобработка",
@@ -3200,7 +3268,7 @@ class AudioEnhancerGUI:
             self._ui(self.ad_btn.config, state=tk.NORMAL)
 
     def _tab_system(self):
-        c = ttk.Frame(self.system_frame, padding=16)
+        c = ttk.Frame(self.system_frame, padding=(18, 14, 18, 12))
         c.pack(fill=tk.BOTH, expand=True)
         ttk.Label(c, text="Системная диагностика",
                   style="Header.TLabel").pack(anchor=tk.W)
