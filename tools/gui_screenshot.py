@@ -220,13 +220,16 @@ def main(argv):
             _pump(root, 400)
             target = out_dir / "gui-menu.png"
             # The dropdown is its own borderless Toplevel, so a PrintWindow
-            # of the main window cannot contain it. The whole screen can.
-            ok = _capture_fullscreen(target)
+            # of the main window cannot contain it. A plain screen grab of the
+            # window's rectangle does: the popup opens inside those bounds.
+            # (The whole-screen fallback stays, but it also captures the
+            # runner's desktop and console, which made the shot noisy.)
+            ok = _capture_screen_region(root, target) and \
+                _looks_like_a_window(target)
+            if not ok:
+                ok = _capture_fullscreen(target)
             if not ok or not _looks_like_a_window(target):
                 ok = _capture_windows(root, target)
-            if not ok or not _looks_like_a_window(target):
-                ok = _capture_screen_region(root, target) and \
-                    _looks_like_a_window(target)
             say(f"gui-menu.png: {'saved' if ok else 'FAILED'}")
             if ok:
                 saved.append(target)

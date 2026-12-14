@@ -117,9 +117,13 @@ class _ScrollablePage:
 
     def __init__(self, host, background):
         self.container = host
-        self.inner = ttk.Frame(host)
         self.canvas = tk.Canvas(host, highlightthickness=0, bd=0,
                                 background=background)
+        # The inner frame must be a child of the canvas. As a sibling it was
+        # created first and the canvas, packed afterwards, stacked on top of
+        # it: the page rendered completely blank (seen on the next real
+        # screenshot after scrolling was added).
+        self.inner = ttk.Frame(self.canvas)
         self.scrollbar = ttk.Scrollbar(host, orient=tk.VERTICAL,
                                        command=self.canvas.yview)
         self.canvas.configure(yscrollcommand=self.scrollbar.set)
