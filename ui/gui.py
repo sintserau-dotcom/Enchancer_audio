@@ -32,7 +32,8 @@ except Exception:
 
 from ui.theme import Theme
 from ui.tooltip import ToolTip
-from ui.menubar import build_menubar, bind_shortcuts, shortcut_text
+from ui.menubar import (bind_shortcuts, build_menubar, build_menubar_custom,
+                        shortcut_text)
 from ui.dnd import install as install_dnd, reason_unavailable as dnd_unavailable
 
 from app.presets import get_preset, preset_names
@@ -485,13 +486,36 @@ class AudioEnhancerGUI:
 
     # ── Меню и горячие клавиши ────────────────
     def _rebuild_menubar(self):
-        """(Re)build the menu so the "Недавние" list reflects the last file."""
-        self._menubar = build_menubar(
-            self.root, self._menu_actions(),
-            recent_files=self._settings.get("recent_files", []),
-            on_open_recent=self._open_recent,
-            theme=Theme,
-        )
+        """(Re)build the menu so the "Недавние" list reflects the last file.
+
+        A themed bar made of ttk widgets replaces tk.Menu: on Windows the
+        native menu ignores colour options, so the bar stayed white across the
+        top of a dark window (confirmed on a real screenshot). The classic
+        menu is kept as a fallback for builds without ttk.
+        """
+        from ui.menubar import menu_entries
+
+        recent = self._settings.get("recent_files", [])
+        menus = menu_entries(self._menu_actions(), recent, self._open_recent)
+        if self._menu_bar is not None:
+            self._menu_bar.refresh(menus)
+            return
+        try:
+            self._menu_bar = build_menubar_custom(
+                self.root, self._menu_actions(),
+                recent_files=recent, on_open_recent=self._open_recent,
+                theme=Theme,
+            )
+            self._menu_bar.frame.grid(row=0, column=0, sticky="ew")
+        except Exception:
+            LOGGER.debug("Custom menu bar unavailable, using tk.Menu",
+                         exc_info=True)
+            self._menu_bar = None
+            self._menubar = build_menubar(
+                self.root, self._menu_actions(),
+                recent_files=recent, on_open_recent=self._open_recent,
+                theme=Theme,
+            )
 
     def _menu_actions(self):
         return {
@@ -934,14 +958,20 @@ class AudioEnhancerGUI:
     ]
 
     def _build_ui(self):
-        self.root.grid_rowconfigure(0, weight=1)
+        # Row 0: the menu bar (built by _rebuild_menubar right after this).
+        # Row 1: the pages. Row 2: the action bar. The menu is placed first
+        # only in the grid sense - the widget itself is created afterwards,
+        # which is fine because a row can be configured before it has children.
+        self.root.grid_rowconfigure(0, weight=0)
+        self.root.grid_rowconfigure(1, weight=1)
         self.root.grid_columnconfigure(0, weight=1)
+        self._menu_bar = None
 
         # A plain ttk.Notebook: the tabs are the four groups. The subtle
         # theming makes the selected tab a raised surface rather than a
         # saturated blue block, so the content below stays the loudest thing.
         nb = ttk.Notebook(self.root)
-        nb.grid(row=0, column=0, sticky="nsew", padx=0, pady=0)
+        nb.grid(row=1, column=0, sticky="nsew", padx=0, pady=0)
         self.notebook = nb
 
         builders = {
@@ -993,7 +1023,7 @@ class AudioEnhancerGUI:
 
         # ── Action bar: the primary action never scrolls away ──
         self.action_bar = ttk.Frame(self.root, style="ActionBar.TFrame")
-        self.action_bar.grid(row=1, column=0, sticky="ew")
+        self.action_bar.grid(row=2, column=0, sticky="ew")
         self.action_bar.columnconfigure(0, weight=1)
 
         status_holder = ttk.Frame(self.action_bar, style="ActionBar.TFrame")
@@ -1018,8 +1048,10 @@ class AudioEnhancerGUI:
                                   command=self._run_current_tab)
         self.run_btn.pack(side=tk.LEFT)
 
+        # A one-pixel rule separates the bar from the pages; it sits at the
+        # top edge of the action bar row.
         sep = ttk.Frame(self.root, style="ActionBar.TFrame", height=1)
-        sep.grid(row=1, column=0, sticky="sew")
+        sep.grid(row=2, column=0, sticky="new")
 
     # ═══════════════════════════════════════════
     #  TAB 1 — ВОССТАНОВЛЕНИЕ
@@ -1042,16 +1074,18 @@ class AudioEnhancerGUI:
                                            pady=(2, 14))
 
         # A preset is the first decision, so it comes before the file fields:
-        # "what am I doing" then "to which file".
+        # "what am I doing" then "to which file". Each block owns its own row:
+        # both used to default to row 2 and landed on top of each other, which
+        # is why the preset chips were not visible in the first real screenshot.
         self._build_preset_picker(c, "restore", self._preset_vars("restore"),
-                                  layout="grid")
+                                  layout="grid", row=2)
 
         # Файлы
-        self._build_file_picker(c, layout="grid")
+        self._build_file_picker(c, layout="grid", row=3)
 
         # Параметры
         pf = ttk.LabelFrame(c, text="  ⚙  Параметры обработки  ", padding=12)
-        pf.grid(row=3, column=0, sticky=tk.NSEW, pady=(0, 10))
+        pf.grid(row=4, column=0, sticky=tk.NSEW, pady=(0, 10))
         pf.columnconfigure(1, weight=1)
 
         cb1 = ttk.Checkbutton(pf, text="Шумоподавление", variable=self.noise_reduction)

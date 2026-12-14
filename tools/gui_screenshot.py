@@ -136,6 +136,19 @@ def _looks_like_a_window(path):
 
 
 def main(argv):
+    # The Windows console is cp1252 and raises UnicodeEncodeError on Cyrillic,
+    # which killed the run halfway (after the first screen, before the second).
+    # Report in ASCII and never let a print take the capture down.
+    def say(message):
+        try:
+            print(message, flush=True)
+        except Exception:
+            try:
+                print(message.encode("ascii", "backslashreplace").decode("ascii"),
+                      flush=True)
+            except Exception:
+                pass
+
     out_dir = Path(argv[1]) if len(argv) > 1 else Path("docs/screenshots")
     out_dir.mkdir(parents=True, exist_ok=True)
 
@@ -145,8 +158,7 @@ def main(argv):
     os.environ["ENHANCER_AUDIO_CONFIG"] = os.path.join(workdir, "settings.json")
 
     if not sys.platform.startswith("win"):
-        print("Скриншот снимается только на Windows-раннере: "
-              "здесь нет ни дисплея, ни Tk.", flush=True)
+        say("screenshot capture needs the Windows runner: no display, no Tk")
         return 3
 
     import tkinter as tk
@@ -171,7 +183,7 @@ def main(argv):
         try:
             app._show_page(page)
         except Exception as exc:  # pragma: no cover - reported, not hidden
-            print(f"Не удалось открыть страницу {page}: {exc}", flush=True)
+            say(f"could not open page {page}: {exc}")
             continue
         _pump(root, 600)
         target = out_dir / filename
@@ -179,9 +191,30 @@ def main(argv):
         if not ok or not _looks_like_a_window(target):
             ok = _capture_screen_region(root, target) and \
                 _looks_like_a_window(target)
-        print(f"{filename}: {'снят' if ok else 'НЕ СНЯТ'}", flush=True)
+        say(f"{filename}: {'saved' if ok else 'FAILED'}")
         if ok:
             saved.append(target)
+
+    # The menu bar is its own screenshot: whether it is dark is exactly the
+    # thing a reviewer cannot tell from the code.
+    try:
+        app._show_page("restore")
+        _pump(root, 200)
+        bar = getattr(app, "_menu_bar", None)
+        if bar is not None:
+            bar._toggle(0)
+            _pump(root, 400)
+            target = out_dir / "gui-menu.png"
+            ok = _capture_windows(root, target)
+            if not ok or not _looks_like_a_window(target):
+                ok = _capture_screen_region(root, target) and \
+                    _looks_like_a_window(target)
+            say(f"gui-menu.png: {'saved' if ok else 'FAILED'}")
+            if ok:
+                saved.append(target)
+            bar.close()
+    except Exception as exc:
+        say(f"menu screenshot skipped: {exc}")
 
     try:
         app._on_close()
@@ -193,8 +226,7 @@ def main(argv):
         pass
 
     if not saved:
-        print("Скриншоты не получены: похоже, у раннера нет интерактивного "
-              "рабочего стола.", flush=True)
+        say("no screenshots: the runner may have no interactive desktop")
         return 1
     return 0
 

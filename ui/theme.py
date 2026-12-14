@@ -106,6 +106,20 @@ class Theme:
                                  background=cls.BG)),
             ('Section.TLabel', dict(font=('Segoe UI Semibold', 11),
                                     foreground=cls.ACCENT_TEXT, background=cls.BG)),
+            # Custom menu bar (tk.Menu is painted by the OS on Windows and
+            # ignores colours there, so the bar is made of ttk widgets).
+            ('MenuBar.TFrame', dict(background=cls.SURFACE)),
+            ('Menu.TFrame', dict(background=cls.SURFACE)),
+            ('MenuSep.TFrame', dict(background=cls.BORDER)),
+            ('Menu.TButton', dict(font=('Segoe UI', 10), padding=[12, 6],
+                                  background=cls.SURFACE, foreground=cls.FG,
+                                  bordercolor=cls.SURFACE)),
+            ('MenuItem.TButton', dict(font=('Segoe UI', 10), padding=[10, 6],
+                                      background=cls.SURFACE, foreground=cls.FG,
+                                      bordercolor=cls.SURFACE, anchor='w')),
+            ('MenuItem.TLabel', dict(background=cls.SURFACE,
+                                     foreground=cls.FG_DIM,
+                                     font=('Segoe UI Semibold', 10))),
             ('Card.TFrame', dict(background=cls.SURFACE)),
             ('Card.TLabel', dict(background=cls.SURFACE, foreground=cls.FG)),
             ('CardHint.TLabel', dict(background=cls.SURFACE, foreground=cls.FG_DIM,
@@ -167,6 +181,12 @@ class Theme:
                                           ('pressed', cls.SURFACE2)])
         s.map('ChipOn.TButton', background=[('active', cls.ACCENT_HOVER),
                                             ('pressed', cls.ACCENT)])
+        s.map('Menu.TButton', background=[('active', cls.SURFACE2),
+                                          ('pressed', cls.SURFACE2)],
+              foreground=[('active', cls.ACCENT_TEXT)])
+        s.map('MenuItem.TButton', background=[('active', cls.ACCENT),
+                                              ('pressed', cls.ACCENT)],
+              foreground=[('active', '#ffffff'), ('disabled', cls.FG_DIM)])
         # The indicator is a white square with a black tick unless it is
         # remapped; only -background, -foreground, -indicatorbackground and
         # -indicatorforeground are configurable on it here. The tick is drawn
