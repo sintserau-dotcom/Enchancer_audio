@@ -68,8 +68,18 @@ jobs:
         shell: bash
         run: |
           python -m pip install --quiet pillow
-          python tools/gui_screenshot.py docs/screenshots || echo "screenshots: rc=$?"
-          ls -la docs/screenshots 2>/dev/null || true
+          set +e
+          python tools/gui_screenshot.py docs/screenshots > shot.log 2>&1
+          rc=$?
+          set -e
+          cat shot.log || true
+          # The job log is not reachable from the review sandbox, but workflow
+          # annotations are, so the outcome is republished there.
+          while IFS= read -r line; do
+            [ -n "$line" ] && echo "::warning::shot: $line"
+          done < shot.log
+          echo "::warning::shot: exit=$rc"
+          ls -la docs/screenshots 2>&1 | sed 's/^/::warning::ls: /' || true
       - name: Commit screenshots to the branch
         if: github.event_name == 'push' && !startsWith(github.ref, 'refs/heads/main')
         shell: bash
