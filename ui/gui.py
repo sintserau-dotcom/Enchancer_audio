@@ -941,7 +941,7 @@ class AudioEnhancerGUI:
                     self.stop_btn.state(["!disabled" if stoppable else "disabled"])
                     self.stop_btn.configure(
                         text=("⏹  Остановить" if stoppable
-                              else "⏳  Идёт задача — не прерывается"))
+                              else "⏳  Не прерывается"))
                     self.run_btn.state(["disabled"])
                 else:
                     self.stop_btn.state(["disabled"])
@@ -983,13 +983,30 @@ class AudioEnhancerGUI:
             pass
 
     def _on_tab_changed(self, _event=None):
-        """Refresh the menu when the page changes."""
+        """Refresh the menu when the page changes.
+
+        <<NotebookTabChanged>> fires on the group notebook and again on the
+        sub-notebook for one click, and rebuilding the bar twice in a row
+        flickers it. The rebuild is coalesced to the next idle turn.
+        """
         if getattr(self, "_menu_bar", None) is None:
             return
+        if getattr(self, "_menu_refresh_pending", False):
+            return
+        self._menu_refresh_pending = True
+
+        def rebuild():
+            self._menu_refresh_pending = False
+            try:
+                self._rebuild_menubar()
+            except Exception:
+                LOGGER.debug("Menu refresh after tab change failed",
+                             exc_info=True)
+
         try:
-            self._rebuild_menubar()
+            self.root.after_idle(rebuild)
         except Exception:
-            LOGGER.debug("Menu refresh after tab change failed", exc_info=True)
+            rebuild()
 
     def _status(self, msg, color=Theme.FG_DIM):
         self._ui(self.status_bar.config, text=f"●●●  {msg}", foreground=color)
@@ -1209,6 +1226,7 @@ class AudioEnhancerGUI:
         self.root.grid_rowconfigure(1, weight=1)
         self.root.grid_columnconfigure(0, weight=1)
         self._menu_bar = None
+        self._menu_refresh_pending = False
 
         # A plain ttk.Notebook: the tabs are the four groups. The subtle
         # theming makes the selected tab a raised surface rather than a
