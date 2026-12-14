@@ -7,7 +7,7 @@ import threading
 import time as _time
 import logging
 import tkinter as tk
-from tkinter import filedialog, messagebox, scrolledtext, ttk
+from tkinter import filedialog, messagebox, ttk
 
 import numpy as np
 
@@ -33,7 +33,7 @@ except Exception:
 from ui.theme import Theme
 from ui.tooltip import ToolTip
 from ui.menubar import (bind_shortcuts, build_menubar, build_menubar_custom,
-                        shortcut_text)
+                        menu_entries, menu_state, shortcut_text)
 from ui.dnd import install as install_dnd, reason_unavailable as dnd_unavailable
 
 from app.presets import get_preset, preset_names
@@ -86,6 +86,20 @@ def audio_filetypes():
     if _can_decode_m4a():
         patterns.append(M4A_PATTERN)
     return [("Audio", " ".join(patterns)), ("All files", "*.*")]
+
+def _dark_log(parent, **kw):
+    """ScrolledText with a themed scrollbar.
+
+    ``scrolledtext.ScrolledText`` builds a classic ``tk.Scrollbar``, which Tk
+    does not let ttk.Style touch: on every page with a log (analysis, system,
+    AI) it showed as a bright white strip down the right edge of a dark panel.
+    The text widget is kept, the scrollbar is replaced with ``ttk.Scrollbar``.
+    """
+    text = tk.Text(parent, **kw)
+    bar = ttk.Scrollbar(parent, orient=tk.VERTICAL, command=text.yview)
+    text.configure(yscrollcommand=bar.set)
+    return text, bar
+
 
 def _uses_grid(widget):
     """True when ``widget``'s parent lays its children out with grid.
@@ -348,7 +362,8 @@ class AudioEnhancerGUI:
             # The log is not something a user reads, and a missing drop target
             # is confusing when every other app has one, so say it once in the
             # status bar instead of staying silent.
-            self._status("Перетаскивание файлов недоступно — см. лог", Theme.WARN)
+            self._status("Перетаскивание файлов недоступно — открывайте "
+                         "через «Файл → Открыть»", Theme.WARN)
 
     def _on_file_dropped(self, path):
         """Handle a file dropped anywhere on the window."""
@@ -365,9 +380,11 @@ class AudioEnhancerGUI:
         """Bind keyboard accelerators listed in ``ui.menubar.SHORTCUTS``."""
         commands = {
             "<Control-o>": self._pick_input,
-            "<Control-s>": self._save_current_tab,
+            "<Control-s>": self._save_as_current_tab,
             "<Control-Return>": self._run_current_tab,
-            "<Control-z>": self._reset_current_tab,
+            # Ctrl+Z is undo inside a text field; the tab reset moved to
+            # Ctrl+Shift+Z so it never fights the field's own undo.
+            "<Control-Shift-z>": self._reset_current_tab,
             "<Control-comma>": lambda: self._open_folder(
                 default_settings_path().parent, "настроек"),
             "<Control-0>": self._reset_plot_zoom,
@@ -575,18 +592,46 @@ class AudioEnhancerGUI:
         self._rebuild_menubar()
 
     # ── Меню и горячие клавиши ────────────────
+    def _menu_state(self):
+        """What the menu may offer right now: page, run state, file chosen."""
+        try:
+            page = self._current_page()
+        except Exception:
+            page = "restore"
+        busy = bool(getattr(self, "_busy_tasks", ()))
+        can_stop = any(not token.cancelled
+                       for token in getattr(self, "_cancel_tokens", {}).values())
+        return menu_state(page, busy=busy, can_stop=can_stop,
+                          has_file=self._has_any_file())
+
+    def _has_any_file(self):
+        """True when a file is picked anywhere the analysis tools can read."""
+        for name in ("analyze_path", "input_path", "ad_input",
+                     "auto_master_input", "ai_input_path"):
+            var = getattr(self, name, None)
+            try:
+                if var is not None and var.get():
+                    return True
+            except Exception:
+                continue
+        return False
+
     def _rebuild_menubar(self):
-        """(Re)build the menu so the "Недавние" list reflects the last file.
+        """(Re)build the menu so "Недавние" and the enabled items are current.
 
         A themed bar made of ttk widgets replaces tk.Menu: on Windows the
         native menu ignores colour options, so the bar stayed white across the
         top of a dark window (confirmed on a real screenshot). The classic
         menu is kept as a fallback for builds without ttk.
-        """
-        from ui.menubar import menu_entries
 
+        Called on recent-file changes, on page changes and when a task starts
+        or ends: items the current page cannot perform are greyed out instead
+        of writing a status line after the click.
+        """
         recent = self._settings.get("recent_files", [])
-        menus = menu_entries(self._menu_actions(), recent, self._open_recent)
+        state = self._menu_state()
+        menus = menu_entries(self._menu_actions(), recent, self._open_recent,
+                             state=state)
         if self._menu_bar is not None:
             self._menu_bar.refresh(menus)
             return
@@ -594,7 +639,7 @@ class AudioEnhancerGUI:
             self._menu_bar = build_menubar_custom(
                 self.root, self._menu_actions(),
                 recent_files=recent, on_open_recent=self._open_recent,
-                theme=Theme,
+                theme=Theme, state=state,
             )
             self._menu_bar.frame.grid(row=0, column=0, sticky="ew")
         except Exception:
@@ -604,14 +649,15 @@ class AudioEnhancerGUI:
             self._menubar = build_menubar(
                 self.root, self._menu_actions(),
                 recent_files=recent, on_open_recent=self._open_recent,
-                theme=Theme,
+                theme=Theme, state=state,
             )
 
     def _menu_actions(self):
         return {
             "open": self._pick_input,
             "run": self._run_current_tab,
-            "save": self._save_current_tab,
+            "save": self._save_as_current_tab,
+            "stop": self._cancel_current_task,
             "reset": self._reset_current_tab,
             "clear_recent": self._clear_recent,
             "reset_zoom": self._reset_plot_zoom,
@@ -748,31 +794,103 @@ class AudioEnhancerGUI:
                     LOGGER.debug("Could not reopen legacy tab %r", saved,
                                  exc_info=True)
 
+    # Pages that actually process audio, and what each one runs. One table for
+    # "Запустить" and the Run button, so they cannot drift apart.
+    RUN_HANDLERS = {
+        "restore": "_do_restore",
+        "enhance": "_do_enhance",
+        "auto_master": "_do_auto_master",
+        "ai": "_do_ai",
+        "mix": "_save_mix",
+        "analyze": "_do_analyze",
+        "antidetect": "_do_antidetect",
+    }
+
     def _run_current_tab(self):
         """Start processing for whichever page is open."""
-        handlers = {
-            "restore": self._do_restore,
-            "enhance": self._do_enhance,
-            "auto_master": self._do_auto_master,
-            "ai": self._do_ai,
-            "mix": self._save_mix,
-        }
         page = self._current_page()
-        handler = handlers.get(page)
-        if handler is None:
-            self._status("На этой странице нет действия «Запустить»",
+        name = self.RUN_HANDLERS.get(page)
+        if name is None:
+            self._status("Здесь нечего запускать — откройте вкладку "
+                         "«Обработка»", Theme.WARN)
+            return
+        getattr(self, name)()
+
+    def _save_as_current_tab(self):
+        """Ctrl+S: pick the destination file first, then run the page.
+
+        "Запустить" and "Сохранить" used to call the same handler, so the menu
+        offered a choice that did nothing: on restore, enhance, auto-master and
+        mix both started the same job. Now the difference is real — this asks
+        where the result goes, then runs.
+        """
+        page = self._current_page()
+        if page not in self.SAVE_TARGETS:
+            self._status("Эта вкладка не сохраняет файл результата",
                          Theme.WARN)
             return
-        handler()
-
-    def _save_current_tab(self):
-        handlers = {"restore": self._do_restore, "enhance": self._do_enhance,
-                    "auto_master": self._do_auto_master, "mix": self._save_mix}
-        handler = handlers.get(self._current_page())
-        if handler is None:
-            self._status("Эта страница не сохраняет файл", Theme.WARN)
+        if not self._pick_result_for(page):
             return
-        handler()
+        self._run_current_tab()
+
+    # Where a page's destination lives and how to ask for a new one.
+    SAVE_TARGETS = {
+        "restore": "output_path",
+        "enhance": "output_path",
+        "auto_master": "auto_master_output",
+        "mix": "mix_output_path",
+        "antidetect": "ad_output",
+    }
+
+    def _pick_result_for(self, page):
+        """Ask for the destination of ``page``; False when the user cancels."""
+        attr = self.SAVE_TARGETS.get(page)
+        var = getattr(self, attr, None)
+        if var is None:
+            return False
+        current = ""
+        try:
+            current = var.get() or ""
+        except Exception:
+            pass
+        initial = os.path.basename(current) if current else ""
+        initialdir = os.path.dirname(current) or None
+        if not initialdir:
+            source = self._source_for(page)
+            if source:
+                initialdir = os.path.dirname(source)
+                if not initial:
+                    initial = os.path.basename(
+                        os.path.splitext(source)[0] + "_result.wav")
+        path = filedialog.asksaveasfilename(
+            defaultextension=".wav",
+            filetypes=[("WAV", "*.wav")],
+            initialfile=initial,
+            initialdir=initialdir,
+        )
+        if not path:
+            return False
+        var.set(path)
+        return True
+
+    def _source_for(self, page):
+        """The input path a page is working on, for a sensible default name."""
+        names = {
+            "restore": ("input_path",),
+            "enhance": ("input_path",),
+            "auto_master": ("auto_master_input",),
+            "mix": ("ai_input_path",),
+            "antidetect": ("ad_input", "output_path", "input_path"),
+        }
+        for name in names.get(page, ()):
+            var = getattr(self, name, None)
+            try:
+                value = var.get() if var is not None else ""
+            except Exception:
+                value = ""
+            if value:
+                return value
+        return ""
 
     def _reset_current_tab(self):
         page = self._current_page()
@@ -781,8 +899,8 @@ class AudioEnhancerGUI:
         elif page == "restore":
             self._reset_restore()
         else:
-            self._status("Сброс доступен на страницах восстановления и "
-                         "улучшения", Theme.WARN)
+            self._status("Сброс есть только на «Восстановлении» и «Улучшении»",
+                         Theme.WARN)
 
     def _cancel_current_task(self):
         """Ask every running worker to stop at its next checkpoint.
@@ -851,6 +969,15 @@ class AudioEnhancerGUI:
             # Already destroyed (double close from a menu and the window button).
             pass
 
+    def _on_tab_changed(self, _event=None):
+        """Refresh the menu when the page changes."""
+        if getattr(self, "_menu_bar", None) is None:
+            return
+        try:
+            self._rebuild_menubar()
+        except Exception:
+            LOGGER.debug("Menu refresh after tab change failed", exc_info=True)
+
     def _status(self, msg, color=Theme.FG_DIM):
         self._ui(self.status_bar.config, text=f"●●●  {msg}", foreground=color)
 
@@ -861,6 +988,7 @@ class AudioEnhancerGUI:
                 return False
             self._busy_tasks.add(name)
         self._set_busy(True)
+        self._refresh_menu_state()
         return True
 
     def _end_task(self, name):
@@ -868,6 +996,18 @@ class AudioEnhancerGUI:
             self._busy_tasks.discard(name)
             still_busy = bool(self._busy_tasks)
         self._set_busy(still_busy)
+        self._refresh_menu_state()
+
+    def _refresh_menu_state(self):
+        """Grey out menu items an idle or busy page cannot offer.
+
+        Called from worker threads as well: _rebuild_menubar touches Tk, so
+        it is marshalled to the UI queue.
+        """
+        try:
+            self._ui(self._rebuild_menubar)
+        except Exception:
+            LOGGER.debug("Menu state refresh failed", exc_info=True)
 
     def _invalidate_playback(self):
         """Cancel all owners of pygame.mixer.music and return a new generation."""
@@ -1081,6 +1221,13 @@ class AudioEnhancerGUI:
         self._subbooks = {}
         self._page_frames = {}
         self._page_scroll = {}
+        # The menu offers only what the open page can do, so it has to follow
+        # the tabs. <<NotebookTabChanged>> fires for both the group row and
+        # the sub-row, so one binding on the root covers every switch.
+        try:
+            self.root.bind("<<NotebookTabChanged>>", self._on_tab_changed, add="+")
+        except Exception:
+            LOGGER.debug("Tab-change binding unavailable", exc_info=True)
         for group_title, keys in self.GROUPS:
             outer = ttk.Frame(nb)
             nb.add(outer, text=group_title)
@@ -1529,12 +1676,14 @@ class AudioEnhancerGUI:
         ttk.Label(c, text="Отчёт измерений", style="Header.TLabel").grid(
             row=7, column=0, columnspan=4, sticky=tk.W, pady=(10, 4)
         )
-        self.auto_master_report = scrolledtext.ScrolledText(
+        self.auto_master_report, report_bar = _dark_log(
             c, height=16, wrap=tk.WORD, font=("Consolas", 10),
             bg=Theme.BG2, fg=Theme.FG, insertbackground=Theme.FG,
             selectbackground=Theme.ACCENT, relief="flat", state=tk.DISABLED,
+            borderwidth=0,
         )
-        self.auto_master_report.grid(row=8, column=0, columnspan=4, sticky="nsew")
+        self.auto_master_report.grid(row=8, column=0, columnspan=3, sticky="nsew")
+        report_bar.grid(row=8, column=3, sticky="ns")
         c.rowconfigure(8, weight=1)
 
     def _browse_auto_master_input(self):
@@ -1977,8 +2126,13 @@ class AudioEnhancerGUI:
         self.play_lbl.pack(side=tk.LEFT, padx=8)
 
         if PLAYER is None:
-            ttk.Label(c, text="⚠ pip install pygame-ce",
-                      foreground=Theme.DANGER).pack()
+            # "pip install pygame-ce" tells the user what to type, not what is
+            # wrong. Name the consequence first, the package second.
+            ttk.Label(c, text="Воспроизведение недоступно: не установлен "
+                             "движок звука (pygame-ce). Файлы можно "
+                             "обрабатывать без него.",
+                      style="Hint.TLabel", wraplength=640,
+                      justify=tk.LEFT).pack(pady=(4, 0))
 
         # Seek
         sf2 = ttk.LabelFrame(c, text="  ⏱  Позиция  ", padding=6)
@@ -1997,8 +2151,11 @@ class AudioEnhancerGUI:
                    command=self._run_analysis).pack(pady=10)
 
         if not HAS_MPL:
-            ttk.Label(c, text="⚠ pip install matplotlib",
-                      foreground=Theme.DANGER).pack()
+            ttk.Label(c, text="Сравнение волн и спектров недоступно: "
+                             "не установлен matplotlib — числовые оценки "
+                             "ниже работают без него.",
+                      style="Hint.TLabel", wraplength=640,
+                      justify=tk.LEFT).pack(pady=(4, 0))
 
         # Оценки
         score_f = ttk.LabelFrame(c, text="  📈  Оценка изменений  ", padding=10)
@@ -2182,10 +2339,11 @@ class AudioEnhancerGUI:
         ttk.Button(log_bar, text="🗑 Очистить",
                    command=self._clear_log, width=12).pack(side=tk.RIGHT, padx=4)
 
-        self.ai_log = scrolledtext.ScrolledText(
+        self.ai_log, ai_log_bar = _dark_log(
             log_f, height=10, wrap=tk.WORD, font=("Consolas", 9),
             bg=Theme.BG2, fg=Theme.FG, insertbackground=Theme.FG,
             selectbackground=Theme.ACCENT, relief='flat', borderwidth=0)
+        ai_log_bar.pack(side=tk.RIGHT, fill=tk.Y)
         self.ai_log.pack(fill=tk.BOTH, expand=True)
 
         # Контекстное меню
@@ -2369,10 +2527,11 @@ class AudioEnhancerGUI:
 
         self.analyze_pb = ttk.Progressbar(c, mode="indeterminate")
 
-        self.analysis_text = scrolledtext.ScrolledText(
+        self.analysis_text, analysis_bar = _dark_log(
             c, height=28, wrap=tk.WORD, font=("Consolas", 10),
             bg=Theme.BG2, fg=Theme.FG, insertbackground=Theme.FG,
-            selectbackground=Theme.ACCENT, relief='flat')
+            selectbackground=Theme.ACCENT, relief='flat', borderwidth=0)
+        analysis_bar.pack(side=tk.RIGHT, fill=tk.Y, pady=8)
         self.analysis_text.pack(fill=tk.BOTH, expand=True, pady=8)
         self.analysis_text.bind("<Key>", self._log_key_filter)
 
@@ -2541,9 +2700,11 @@ class AudioEnhancerGUI:
         self.ad_pb = ttk.Progressbar(c, mode="indeterminate")
 
         # Лог
-        self.ad_log = scrolledtext.ScrolledText(
+        self.ad_log, ad_log_bar = _dark_log(
             c, height=6, wrap=tk.WORD, font=("Consolas", 9),
-            bg=Theme.BG2, fg=Theme.FG, relief='flat')
+            bg=Theme.BG2, fg=Theme.FG, insertbackground=Theme.FG,
+            selectbackground=Theme.ACCENT, relief='flat', borderwidth=0)
+        ad_log_bar.pack(side=tk.RIGHT, fill=tk.Y, pady=6)
         self.ad_log.pack(fill=tk.BOTH, expand=True, pady=6)
         self.ad_log.bind("<Key>", self._log_key_filter)
 
@@ -2708,10 +2869,18 @@ class AudioEnhancerGUI:
         o = self.player_orig_var.get()
         p = self.player_proc_var.get()
         if not (o and p and os.path.exists(o) and os.path.exists(p)):
-            messagebox.showwarning("!", "Укажите оба файла")
+            messagebox.showwarning(
+                "Не выбраны файлы",
+                "Укажите оригинал и обработанный файл: без обоих сравнивать "
+                "нечего.")
             return
         if not HAS_MPL:
-            messagebox.showinfo("!", "pip install matplotlib")
+            messagebox.showinfo(
+                "Нет модуля графиков",
+                "Сравнение «до/после» строится на matplotlib, а его нет в "
+                "этой установке.\n\nМожно посмотреть числовые оценки в "
+                "таблице ниже; чтобы увидеть волны и спектры, установите "
+                "пакет matplotlib.")
             return
         self._status("Анализирую…", Theme.ACCENT)
         threading.Thread(target=self._analysis_bg, args=(o, p), daemon=True).start()
@@ -2860,7 +3029,10 @@ class AudioEnhancerGUI:
     def _do_restore(self):
         inp = self.input_path.get()
         if not inp or not os.path.exists(inp):
-            messagebox.showwarning("!", "Выберите существующий файл")
+            messagebox.showwarning(
+                "Файл не выбран",
+                "Выберите существующий файл в поле «Вход» или перетащите "
+                "его в окно.")
             return
         reason = self._unsupported_reason(inp)
         if reason:
@@ -2932,7 +3104,10 @@ class AudioEnhancerGUI:
     def _do_enhance(self):
         inp = self.input_path.get()
         if not inp or not os.path.exists(inp):
-            messagebox.showwarning("!", "Выберите существующий файл на вкладке Восстановление")
+            messagebox.showwarning(
+                "Файл не выбран",
+                "Файл берётся из вкладки «Восстановление»: выберите его там "
+                "или перетащите в окно.")
             return
         out = self.output_path.get()
         if not out:
@@ -2970,7 +3145,10 @@ class AudioEnhancerGUI:
     def _do_ai(self):
         ai_in = self.ai_input_path.get()
         if not ai_in or not os.path.exists(ai_in):
-            messagebox.showwarning("!", "Выберите существующий файл")
+            messagebox.showwarning(
+                "Файл не выбран",
+                "Выберите существующий файл в поле «Файл» — это тот трек, "
+                "который нужно разделить на стемы.")
             return
         ai_out = self.ai_output_folder.get()
         model = self.ai_model_var.get()
@@ -3030,7 +3208,10 @@ class AudioEnhancerGUI:
     def _auto_load_stems(self):
         ai_in = self.ai_input_path.get()
         if not ai_in:
-            messagebox.showwarning("!", "Сначала укажите файл в AI вкладке")
+            messagebox.showwarning(
+                "Нет стемов",
+                "Сначала разделите трек на стемы на вкладке «AI Стемы», "
+                "затем вернитесь к сведению.")
             return
         name = os.path.splitext(os.path.basename(ai_in))[0]
         base = os.path.join(self.ai_output_folder.get(), self.ai_model_var.get(), name)
@@ -3045,7 +3226,10 @@ class AudioEnhancerGUI:
                 self.mix_output_path.set(os.path.join(os.path.dirname(ai_in), f"{name}_remixed.wav"))
             self._status(f"Загружено {found} стемов", Theme.SUCCESS)
         else:
-            messagebox.showwarning("!", f"Стемы не найдены: {base}")
+            messagebox.showwarning(
+                "Стемы не найдены",
+                f"В папке нет файлов стемов:\n{base}\n\nПроверьте, что "
+                "разделение завершилось успешно.")
 
     def _apply_mix_preset(self, volumes):
         for key, val in volumes.items():
@@ -3070,7 +3254,10 @@ class AudioEnhancerGUI:
 
     def _preview_mix(self):
         if PLAYER != "pygame":
-            messagebox.showwarning("!", "Для прослушивания микса установите pygame-ce")
+            messagebox.showwarning(
+                "Нет движка звука",
+                "Прослушивание работает через pygame-ce, а его нет в этой "
+                "установке. Микс при этом можно сохранить в файл.")
             return
         stem_paths, stem_volumes = self._collect_mix_settings()
         generation = self._invalidate_playback()
@@ -3136,7 +3323,10 @@ class AudioEnhancerGUI:
     def _save_mix(self):
         out = self.mix_output_path.get()
         if not out:
-            messagebox.showwarning("!", "Укажите выходной файл")
+            messagebox.showwarning(
+                "Не указан результат",
+                "Укажите, куда сохранить сведённый файл — поле «Результат» "
+                "на этой вкладке.")
             return
         stem_paths, stem_volumes = self._collect_mix_settings()
         if not self._begin_task("mix"):
@@ -3174,7 +3364,9 @@ class AudioEnhancerGUI:
     def _do_analyze(self):
         path = self.analyze_path.get()
         if not path or not os.path.exists(path):
-            messagebox.showwarning("!", "Выберите файл для анализа")
+            messagebox.showwarning(
+                "Файл не выбран",
+                "Выберите файл для анализа в поле «Файл» на этой вкладке.")
             return
         if not self._begin_task("analyze"):
             return
@@ -3327,7 +3519,10 @@ class AudioEnhancerGUI:
 
     def _apply_suggestions(self):
         if not self._suggested:
-            messagebox.showinfo("!", "Сначала выполните анализ")
+            messagebox.showinfo(
+                "Анализа ещё нет",
+                "Сначала нажмите «Анализировать», затем применяйте "
+                "рекомендации.")
             return
         s = self._suggested
         self.eq_bass_gain.set(round(s.get('eq_bass', 0), 1))
@@ -3350,7 +3545,10 @@ class AudioEnhancerGUI:
             if inp:
                 self.ad_input.set(inp)
         if not inp or not os.path.exists(inp):
-            messagebox.showwarning("!", "Выберите файл")
+            messagebox.showwarning(
+                "Файл не выбран",
+                "Выберите файл в поле «Вход» или нажмите «← авто», чтобы "
+                "взять результат с другой вкладки.")
             return
         out = self.ad_output.get()
         if not out:
@@ -3409,10 +3607,11 @@ class AudioEnhancerGUI:
             toolbar, text="Обновить", command=self._refresh_system_check, width=16
         )
         self.system_refresh_btn.pack(side=tk.LEFT)
-        self.system_text = scrolledtext.ScrolledText(
+        self.system_text, system_bar = _dark_log(
             c, height=28, wrap=tk.WORD, font=("Consolas", 10),
             bg=Theme.BG2, fg=Theme.FG, insertbackground=Theme.FG,
-            selectbackground=Theme.ACCENT, relief='flat')
+            selectbackground=Theme.ACCENT, relief='flat', borderwidth=0)
+        system_bar.pack(side=tk.RIGHT, fill=tk.Y)
         self.system_text.pack(fill=tk.BOTH, expand=True)
         self.system_text.bind("<Key>", self._log_key_filter)
         self._refresh_system_check()

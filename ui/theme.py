@@ -22,10 +22,14 @@ class Theme:
     SURFACE2 = '#1f1f33'      # card, raised / hovered
     CARD = SURFACE            # kept: older code refers to Theme.CARD
     ENTRY_BG = '#101019'
-    ACCENT = '#4c6ef5'
-    ACCENT_HOVER = '#5c7cfa'
+    # White text on the button fill must reach 4.5:1 (WCAG AA). The old
+    # #4c6ef5 gave 4.32:1 -- just under, on the one control every screen has.
+    # #3b5bdb gives 5.67:1 and still reads as the same blue family; hover is
+    # one step lighter at 4.98:1.
+    ACCENT = '#3b5bdb'
+    ACCENT_HOVER = '#4263eb'
     ACCENT_TEXT = '#91a7ff'
-    ACCENT2 = '#4c6ef5'       # kept: the pressed state in Theme.map uses it
+    ACCENT2 = '#3b5bdb'       # kept: the pressed state in Theme.map uses it
     SUCCESS = '#20c997'
     WARN = '#ffd43b'
     DANGER = '#ff6b6b'
@@ -94,6 +98,14 @@ class Theme:
                                        bordercolor=cls.BORDER,
                                        lightcolor=cls.ACCENT_TEXT,
                                        darkcolor=cls.BG2)),
+            # Same problem as TCombobox: under clam the spinbox field is white
+            # while the text is light, so the LUFS/dBTP targets on the
+            # auto-mastering page rendered as two empty white boxes.
+            ('TSpinbox', dict(fieldbackground=cls.ENTRY_BG, background=cls.BG2,
+                              foreground=cls.FG, arrowcolor=cls.ACCENT_TEXT,
+                              bordercolor=cls.BORDER, lightcolor=cls.BG2,
+                              darkcolor=cls.BG2, insertcolor=cls.FG,
+                              padding=4)),
             ('TProgressbar', dict(background=cls.ACCENT, troughcolor=cls.BG2)),
             # One scale, three steps. The old theme used 16/9/8 with the same
             # weight everywhere, so a heading, a hint and a value all carried
@@ -133,6 +145,12 @@ class Theme:
             ('Menu.TButton', dict(font=('Segoe UI', 10), padding=[12, 6],
                                   background=cls.SURFACE, foreground=cls.FG,
                                   bordercolor=cls.SURFACE)),
+            # The open menu keeps its button lit, so the dropdown is visibly
+            # attached to the bar instead of floating over the page.
+            ('MenuOn.TButton', dict(font=('Segoe UI Semibold', 10),
+                                    padding=[12, 6], background=cls.SURFACE2,
+                                    foreground=cls.ACCENT_TEXT,
+                                    bordercolor=cls.SURFACE2)),
             ('MenuItem.TButton', dict(font=('Segoe UI', 10), padding=[10, 6],
                                       background=cls.SURFACE, foreground=cls.FG,
                                       bordercolor=cls.SURFACE, anchor='w')),
@@ -211,9 +229,19 @@ class Theme:
               background=[('active', cls.CONTROL_BORDER),
                           ('pressed', cls.ACCENT)],
               arrowcolor=[('active', cls.ACCENT_TEXT)])
-        s.map('MenuItem.TButton', background=[('active', cls.ACCENT),
-                                              ('pressed', cls.ACCENT)],
-              foreground=[('active', '#ffffff'), ('disabled', cls.FG_DIM)])
+        # Highlighted row is one step lighter than the popup, not a solid
+        # accent block: a full-width blue stripe on a 5-item menu shouted
+        # louder than the page it was covering.
+        s.map('MenuItem.TButton', background=[('active', cls.SURFACE2),
+                                              ('pressed', cls.SURFACE2)],
+              foreground=[('active', cls.FG), ('disabled', cls.FG_DIM)])
+        s.map('MenuOn.TButton', background=[('active', cls.SURFACE2)],
+              foreground=[('active', cls.ACCENT_TEXT)])
+        s.map('TSpinbox', fieldbackground=[('readonly', cls.ENTRY_BG),
+                                           ('disabled', cls.BG2)],
+              foreground=[('disabled', cls.FG_DIM)],
+              arrowcolor=[('active', cls.ACCENT_TEXT)],
+              bordercolor=[('focus', cls.ACCENT)])
         # The indicator is a white square with a black tick unless it is
         # remapped; only -background, -foreground, -indicatorbackground and
         # -indicatorforeground are configurable on it here. The tick is drawn

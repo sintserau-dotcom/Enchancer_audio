@@ -644,18 +644,33 @@ if __name__ == "__main__":
 class MenuBarModelTest(unittest.TestCase):
     """The menu is drawn from plain data so a headless test can check it."""
 
-    def _entries(self, recent=None):
+    def _entries(self, recent=None, state=None):
         from ui.menubar import menu_entries
 
         called = []
         actions = {key: (lambda k=key: called.append(k))
-                   for key in ("open", "run", "save", "reset", "clear_recent",
-                               "reset_zoom", "confidence_map", "room",
-                               "noise_check", "system_check", "open_config",
-                               "open_logs", "shortcuts", "about", "quit")}
+                   for key in ("open", "run", "save", "stop", "reset",
+                               "clear_recent", "reset_zoom", "confidence_map",
+                               "room", "noise_check", "system_check",
+                               "open_config", "open_logs", "shortcuts",
+                               "about", "quit")}
         entries = menu_entries(actions, recent or [],
-                               lambda path: called.append(path))
+                               lambda path: called.append(path), state=state)
         return entries, called
+
+    def _menu(self, entries, label):
+        for name, items in entries:
+            if name == label:
+                return items
+        raise AssertionError(f"no menu {label!r}")
+
+    def _command(self, items, prefix):
+        found = [item for item in items
+                 if item[0] == "command" and item[1].startswith(prefix)]
+        if len(found) != 1:
+            raise AssertionError(f"expected one command starting {prefix!r}, "
+                                 f"got {[item[1] for item in found]}")
+        return found[0]
 
     def _texts(self, entries):
         found = []
@@ -670,10 +685,18 @@ class MenuBarModelTest(unittest.TestCase):
                 found.append(entry[1])
         return found
 
-    def test_the_bar_has_the_four_expected_menus(self):
+    def test_the_bar_has_the_expected_menus(self):
         entries, _called = self._entries()
         self.assertEqual([label for label, _e in entries],
-                         ["Файл", "Обработка", "Сервис", "Справка"])
+                         ["Файл", "Запуск", "Инструменты", "Сервис",
+                          "Справка"])
+
+    def test_the_run_menu_is_not_named_after_the_tab_group(self):
+        # "Обработка" is the name of a tab group; a menu of the same name that
+        # only runs the open page was a false promise.
+        entries, _called = self._entries()
+        labels = [label for label, _e in entries]
+        self.assertNotIn("Обработка", labels)
 
     def test_every_top_level_menu_has_items(self):
         entries, _called = self._entries()
@@ -698,7 +721,10 @@ class MenuBarModelTest(unittest.TestCase):
         self.assertEqual(cascades[0][1], "Недавние")
         labels = [child[1] for child in cascades[0][2]
                   if child[0] == "command"]
-        self.assertIn("a.wav", labels)
+        self.assertTrue(any(label.startswith("a.wav") for label in labels),
+                        f"file name missing from {labels}")
+        self.assertTrue(any("D:/work" in label for label in labels),
+                        "the folder is what tells two same-named files apart")
 
     def test_an_empty_recent_list_stays_visible_and_disabled(self):
         entries, _called = self._entries(recent=[])
@@ -715,3 +741,383 @@ class MenuBarModelTest(unittest.TestCase):
         self.assertEqual(len(open_entry), 1)
         open_entry[0][2]()
         self.assertEqual(called, ["open"])
+
+
+class MenuStateTest(unittest.TestCase):
+    """The menu must not offer actions the open page cannot perform.
+
+    Before this, "Запустить" and "Сохранить" were always enabled and only
+    wrote a grey status line after the click ("На этой странице нет действия
+    «Запустить»"). The page now decides: items are greyed out up front.
+    """
+
+    def _entries(self, state):
+        from ui.menubar import menu_entries
+
+        actions = {key: (lambda: None) for key in
+                   ("open", "run", "save", "stop", "reset", "clear_recent",
+                    "reset_zoom", "confidence_map", "room", "noise_check",
+                    "system_check", "open_config", "open_logs", "shortcuts",
+                    "about", "quit")}
+        return menu_entries(actions, [], None, state=state)
+
+    @staticmethod
+    def _menu(entries, label):
+        return dict(entries)[label]
+
+    @staticmethod
+    def _enabled(items, prefix):
+        for item in items:
+            if item[0] == "command" and item[1].startswith(prefix):
+                return item[3]
+        raise AssertionError(f"no command {prefix!r}")
+
+    def test_run_is_disabled_on_a_page_without_it(self):
+        from ui.menubar import menu_state
+
+        entries = self._entries(menu_state("system"))
+        run_menu = self._menu(entries, "Запуск")
+        self.assertFalse(self._enabled(run_menu, "Запустить"))
+        self.assertFalse(self._enabled(run_menu, "Сохранить"))
+        self.assertFalse(self._enabled(run_menu, "Сбросить"))
+
+    def test_run_is_enabled_on_a_processing_page(self):
+        from ui.menubar import menu_state
+
+        entries = self._entries(menu_state("restore"))
+        run_menu = self._menu(entries, "Запуск")
+        self.assertTrue(self._enabled(run_menu, "Запустить"))
+        self.assertTrue(self._enabled(run_menu, "Сохранить"))
+        self.assertTrue(self._enabled(run_menu, "Сбросить"))
+
+    def test_reset_only_on_pages_that_have_defaults(self):
+        from ui.menubar import menu_state
+
+        for page in ("mix", "ai", "analyze", "auto_master"):
+            with self.subTest(page=page):
+                entries = self._entries(menu_state(page))
+                self.assertFalse(
+                    self._enabled(self._menu(entries, "Запуск"), "Сбросить"),
+                    f"{page} has no defaults to return to")
+
+    def test_a_running_task_disables_run_and_enables_stop_only_if_stoppable(self):
+        from ui.menubar import menu_state
+
+        # Restore cannot be cancelled: no Stop token exists for it.
+        entries = self._entries(menu_state("restore", busy=True, can_stop=False))
+        run_menu = self._menu(entries, "Запуск")
+        self.assertFalse(self._enabled(run_menu, "Запустить"))
+        self.assertFalse(self._enabled(run_menu, "Сохранить"))
+        self.assertFalse(self._enabled(run_menu, "Остановить"))
+
+        # AI separation can be stopped.
+        entries = self._entries(menu_state("ai", busy=True, can_stop=True))
+        run_menu = self._menu(entries, "Запуск")
+        self.assertTrue(self._enabled(run_menu, "Остановить"))
+
+    def test_stop_is_disabled_when_nothing_is_running(self):
+        from ui.menubar import menu_state
+
+        entries = self._entries(menu_state("ai", busy=False, can_stop=True))
+        self.assertFalse(
+            self._enabled(self._menu(entries, "Запуск"), "Остановить"),
+            "a Stop item that is always enabled is noise when idle")
+
+    def test_analysis_tools_need_a_file(self):
+        from ui.menubar import menu_state
+
+        without = self._menu(self._entries(menu_state("analyze", has_file=False)),
+                             "Инструменты")
+        with_file = self._menu(self._entries(menu_state("analyze", has_file=True)),
+                               "Инструменты")
+        self.assertFalse(self._enabled(without, "Карта уверенности"))
+        self.assertTrue(self._enabled(with_file, "Карта уверенности"))
+
+    def test_unknown_page_fails_closed(self):
+        from ui.menubar import menu_state
+
+        state = menu_state("nonsense")
+        self.assertFalse(state["can_run"])
+        self.assertFalse(state["can_save"])
+        self.assertFalse(state["can_reset"])
+
+    def test_reset_shortcut_does_not_collide_with_undo(self):
+        from ui.menubar import SHORTCUTS
+
+        self.assertNotIn("<Control-z>", SHORTCUTS,
+                         "Ctrl+Z must stay undo inside a text field")
+        self.assertIn("<Control-Shift-z>", SHORTCUTS)
+
+    def test_menu_bar_is_reachable_from_the_keyboard(self):
+        from ui.menubar import SHORTCUTS
+
+        self.assertIn("<F10>", SHORTCUTS)
+
+
+class MenuKeyboardTest(unittest.TestCase):
+    """Keyboard model of the custom bar, exercised on the recording stub.
+
+    F10 opened nothing before: menu buttons had takefocus=False and no key
+    handler existed, so the menu was mouse-only. These check the state machine
+    -- open, move, open submenu, activate, close -- without a display.
+    """
+
+    class _Bar:
+        """Build a CustomMenuBar against the stub Tk."""
+
+        @staticmethod
+        def make(state=None):
+            import tkinter as tk
+            from ui.menubar import CustomMenuBar, menu_entries
+            from ui.theme import Theme
+
+            actions = {key: (lambda: None) for key in
+                       ("open", "run", "save", "stop", "reset", "clear_recent",
+                        "reset_zoom", "confidence_map", "room", "noise_check",
+                        "system_check", "open_config", "open_logs",
+                        "shortcuts", "about", "quit")}
+            root = tk.Tk()
+            bar = CustomMenuBar(root, Theme)
+            for label, entries in menu_entries(
+                    actions, ["D:/work/a.wav"], None, state=state):
+                bar.add_menu(label, entries)
+            bar.build()
+            return bar
+
+    def test_f10_opens_the_first_menu_and_highlights_the_first_item(self):
+        bar = self._Bar.make()
+        handler = bar._on_f10(None)
+        self.assertEqual(handler, "break")
+        self.assertEqual(bar._open_index, 0)
+        self.assertIsNotNone(bar._popup)
+        # First enabled command row is highlighted
+        self.assertIsNotNone(bar._focus_index)
+        kind, _widget, _payload = bar._items[bar._focus_index]
+        self.assertEqual(kind, "command")
+        bar.close()
+
+    def test_f10_again_closes_the_menu(self):
+        bar = self._Bar.make()
+        bar._on_f10(None)
+        self.assertIsNotNone(bar._popup)
+        bar._on_f10(None)
+        self.assertIsNone(bar._popup)
+        self.assertIsNone(bar._open_index)
+
+    def test_down_and_up_move_between_enabled_items_only(self):
+        bar = self._Bar.make()
+        bar._open(0, focus=0)
+        first = bar._focus_index
+        bar._move(1)
+        second = bar._focus_index
+        self.assertNotEqual(first, second)
+        bar._move(-1)
+        self.assertEqual(bar._focus_index, first)
+        for row in (first, second):
+            self.assertEqual(bar._items[row][0], "command")
+        bar.close()
+
+    def test_left_and_right_walk_the_top_row(self):
+        bar = self._Bar.make()
+        bar._open(0, focus=0)
+        bar._on_right(None)
+        self.assertEqual(bar._open_index, 1)
+        bar._on_left(None)
+        self.assertEqual(bar._open_index, 0)
+        bar.close()
+
+    def test_right_on_a_cascade_opens_its_submenu(self):
+        bar = self._Bar.make()
+        bar._open(0, focus=0)
+        # find the "Недавние" cascade row
+        row = next(i for i, item in enumerate(bar._items)
+                   if item[0] == "cascade")
+        bar._focus(row)
+        bar._on_right(None)
+        self.assertIsNotNone(bar._subpopup)
+        self.assertIsNotNone(bar._sub_focus)
+        bar.close()
+
+    def test_escape_closes_the_submenu_first_then_the_menu(self):
+        bar = self._Bar.make()
+        bar._open(0, focus=0)
+        row = next(i for i, item in enumerate(bar._items)
+                   if item[0] == "cascade")
+        bar._open_submenu_at(row, focus=0)
+        self.assertIsNotNone(bar._subpopup)
+        bar._on_escape(None)
+        self.assertIsNone(bar._subpopup, "first Escape closes the submenu")
+        self.assertIsNotNone(bar._popup, "the dropdown stays open")
+        bar._on_escape(None)
+        self.assertIsNone(bar._popup, "second Escape closes the dropdown")
+        self.assertIsNone(bar._open_index)
+
+    def test_keys_do_nothing_while_no_menu_is_open(self):
+        bar = self._Bar.make()
+        self.assertIsNone(bar._on_escape(None))
+        self.assertIsNone(bar._on_right(None))
+        self.assertIsNone(bar._on_left(None))
+        self.assertIsNone(bar._on_return(None))
+        self.assertIsNone(bar._move(1))
+
+    def test_return_invokes_the_highlighted_command(self):
+        bar = self._Bar.make()
+        bar._open(0, focus=0)
+        invoked = []
+        bar._invoke = invoked.append
+        expected = bar._items[bar._focus_index][1]
+        bar._on_return(None)
+        self.assertEqual(invoked, [expected],
+                         "Return must invoke the highlighted row")
+        self.assertIsNone(bar._popup, "activating an item closes the menu")
+
+    def test_close_returns_the_top_button_style(self):
+        bar = self._Bar.make()
+        bar._open(0, focus=0)
+        button = bar._menus[0][2]
+        self.assertEqual(button._ctor.get("style", "Menu.TButton"),
+                         "Menu.TButton")
+        bar.close()
+
+    def test_a_disabled_menu_has_nothing_for_the_keyboard_to_land_on(self):
+        from ui.menubar import menu_state
+
+        # On "Система" nothing is running and the page has no run action, so
+        # every item of "Запуск" is disabled. Disabled rows are never appended
+        # to the focus list, which is what makes Up/Down skip them.
+        bar = self._Bar.make(state=menu_state("system"))
+        bar._open(1, focus=0)
+        self.assertEqual(bar._items, [],
+                         "a fully disabled menu must expose no focusable rows")
+        self.assertEqual(bar._move(1), "break")
+        bad = [item for item in bar._items
+               if item[0] == "command" and item[2] is None]
+        self.assertEqual(bad, [])
+        bar.close()
+
+    def test_clicks_inside_the_popup_do_not_close_it(self):
+        bar = self._Bar.make()
+        bar._open(0, focus=0)
+
+        class _Event:
+            def __init__(self, widget):
+                self.widget = widget
+
+        # Simulate a press on the popup frame: it must survive the handler,
+        # otherwise the button's command (fires on release) would be lost.
+        bar._on_root_click(_Event(bar._popup))
+        self.assertIsNotNone(bar._popup)
+        bar.close()
+
+
+class GuiMenuWiringTest(unittest.TestCase):
+    """The window's own menu wiring: page -> state, save-as -> destination."""
+
+    class _Var:
+        def __init__(self, value=""):
+            self._v = value
+
+        def get(self):
+            return self._v
+
+        def set(self, value):
+            self._v = value
+
+    def _app(self, page="restore"):
+        from ui import gui
+
+        app = gui.AudioEnhancerGUI.__new__(gui.AudioEnhancerGUI)
+        app._menu_bar = None
+        app._busy_tasks = set()
+        app._cancel_tokens = {}
+        app._current_page = lambda: page
+        app._status = lambda *a, **kw: None
+        app.input_path = self._Var("")
+        app.output_path = self._Var("")
+        app.analyze_path = self._Var("")
+        app.ad_input = self._Var("")
+        app.auto_master_input = self._Var("")
+        app.ai_input_path = self._Var("")
+        return app
+
+    def test_menu_state_follows_the_open_page(self):
+        app = self._app("system")
+        self.assertFalse(app._menu_state()["can_run"])
+        app._current_page = lambda: "restore"
+        self.assertTrue(app._menu_state()["can_run"])
+
+    def test_menu_state_reports_busy_and_stoppable(self):
+        app = self._app("ai")
+        app._busy_tasks = {"ai"}
+
+        class _Token:
+            cancelled = False
+
+        app._cancel_tokens = {"ai": _Token()}
+        state = app._menu_state()
+        self.assertTrue(state["busy"])
+        self.assertTrue(state["can_stop"])
+
+    def test_has_any_file_sees_paths_on_any_page(self):
+        app = self._app("system")
+        self.assertFalse(app._has_any_file())
+        app.analyze_path.set("D:/work/take.wav")
+        self.assertTrue(app._has_any_file())
+
+    def test_save_as_asks_for_a_destination_and_then_runs(self):
+        app = self._app("restore")
+        ran = []
+        app._run_current_tab = lambda: ran.append("run")
+        asked = []
+
+        from ui import gui as gui_module
+        original = gui_module.filedialog.asksaveasfilename
+        gui_module.filedialog.asksaveasfilename = (
+            lambda **kw: asked.append(kw) or "D:/work/out.wav")
+        try:
+            app._save_as_current_tab()
+        finally:
+            gui_module.filedialog.asksaveasfilename = original
+        self.assertEqual(len(asked), 1, "the dialog must open exactly once")
+        self.assertEqual(app.output_path.get(), "D:/work/out.wav")
+        self.assertEqual(ran, ["run"], "after choosing a path the page runs")
+
+    def test_save_as_cancelled_does_nothing(self):
+        app = self._app("restore")
+        ran = []
+        app._run_current_tab = lambda: ran.append("run")
+        from ui import gui as gui_module
+        original = gui_module.filedialog.asksaveasfilename
+        gui_module.filedialog.asksaveasfilename = lambda **kw: ""
+        try:
+            app._save_as_current_tab()
+        finally:
+            gui_module.filedialog.asksaveasfilename = original
+        self.assertEqual(ran, [], "a cancelled dialog must not start work")
+        self.assertEqual(app.output_path.get(), "")
+
+    def test_save_as_is_rejected_on_a_page_without_a_file_result(self):
+        app = self._app("system")
+        ran = []
+        app._run_current_tab = lambda: ran.append("run")
+        app._save_as_current_tab()
+        self.assertEqual(ran, [])
+
+    def test_run_on_a_page_without_handler_says_so_in_words(self):
+        app = self._app("system")
+        messages = []
+        app._status = lambda msg, *a, **kw: messages.append(msg)
+        app._run_current_tab()
+        self.assertEqual(len(messages), 1)
+        self.assertIn("Обработка", messages[0])
+
+    def test_every_run_handler_exists(self):
+        from ui import gui
+
+        for page, name in gui.AudioEnhancerGUI.RUN_HANDLERS.items():
+            with self.subTest(page=page):
+                self.assertTrue(callable(getattr(gui.AudioEnhancerGUI, name, None)),
+                                f"{page} points at missing {name}")
+        for page, name in gui.AudioEnhancerGUI.SAVE_TARGETS.items():
+            self.assertIn(page, gui.AudioEnhancerGUI.RUN_HANDLERS,
+                          f"{page} can save but cannot run")
