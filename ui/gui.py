@@ -1390,6 +1390,7 @@ class AudioEnhancerGUI:
         runner = ttk.Frame(c)
         runner.grid(row=6, column=0, sticky=tk.EW)
         self.restore_btn = ttk.Button(runner, text="🚀  Запустить восстановление",
+                                      style="Primary.TButton",
                                       command=self._do_restore, width=28)
         # Workers call restore_btn.config(state=...) so the widget has to
         # exist; it does not have to be seen. grid_remove keeps it unmanaged
@@ -1576,6 +1577,7 @@ class AudioEnhancerGUI:
         bf = ttk.Frame(c)
         bf.pack(fill=tk.X, pady=12)
         self.enhance_btn = ttk.Button(bf, text="💾  Сохранить с улучшением",
+                                      style="Primary.TButton",
                                       command=self._do_enhance, width=28)
         self.enhance_btn.pack(side=tk.LEFT, padx=4)
         ToolTip(self.enhance_btn,
@@ -1661,7 +1663,8 @@ class AudioEnhancerGUI:
         controls = ttk.Frame(c)
         controls.grid(row=5, column=0, columnspan=4, sticky=tk.W, pady=6)
         self.auto_master_btn = ttk.Button(
-            controls, text="🎚  Улучшить автоматически", command=self._do_auto_master, width=28
+            controls, text="🎚  Улучшить автоматически", command=self._do_auto_master,
+            width=28, style="Primary.TButton",
         )
         self.auto_master_btn.pack(side=tk.LEFT, padx=(0, 8))
         self.auto_master_ab_btn = ttk.Button(
@@ -2317,6 +2320,7 @@ class AudioEnhancerGUI:
         ai_btns = ttk.Frame(c)
         ai_btns.pack(pady=10)
         self.ai_btn = ttk.Button(ai_btns, text="🤖  Разделить трек",
+                                 style="Primary.TButton",
                                  command=self._do_ai, width=20)
         self.ai_btn.pack(side=tk.LEFT, padx=4)
         ToolTip(self.ai_btn, "CPU: 5-15 мин, GPU: 1-3 мин")
@@ -2480,7 +2484,7 @@ class AudioEnhancerGUI:
                    command=self._preview_mix).pack(side=tk.LEFT, padx=4)
         ttk.Button(bf, text="⏹ Стоп", width=10,
                    command=self._stop_mix).pack(side=tk.LEFT, padx=4)
-        ttk.Button(bf, text="💾 Сохранить", width=16,
+        ttk.Button(bf, text="💾 Сохранить", width=16, style="Primary.TButton",
                    command=self._save_mix).pack(side=tk.LEFT, padx=16)
         self.mix_lbl = ttk.Label(bf, text="", style="Play.TLabel")
         self.mix_lbl.pack(side=tk.LEFT, padx=8)
@@ -2515,6 +2519,7 @@ class AudioEnhancerGUI:
         bf = ttk.Frame(c)
         bf.pack(pady=8)
         self.analyze_btn = ttk.Button(bf, text="🔍 Анализировать",
+                                      style="Primary.TButton",
                                       command=self._do_analyze, width=25)
         self.analyze_btn.pack(side=tk.LEFT, padx=4)
         ToolTip(self.analyze_btn, "Полный анализ: спектр, громкость,\nстерео, проблемы, рекомендации")
@@ -2692,6 +2697,7 @@ class AudioEnhancerGUI:
         bf = ttk.Frame(c)
         bf.pack(fill=tk.X, pady=8)
         self.ad_btn = ttk.Button(bf, text="▶  Обработать",
+                                 style="Primary.TButton",
                                  command=self._do_antidetect, width=25)
         self.ad_btn.pack(side=tk.LEFT, padx=4)
         ToolTip(self.ad_btn, "Применить все выбранные техники")

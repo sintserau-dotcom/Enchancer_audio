@@ -55,8 +55,15 @@ class Theme:
             ('TNotebook', dict(background=cls.BG, bordercolor=cls.BORDER)),
             ('TNotebook.Tab', dict(background=cls.BG2, foreground=cls.FG,
                                    font=('Segoe UI', 11, 'bold'), padding=[14, 6])),
-            ('TButton', dict(font=('Segoe UI', 10, 'bold'), padding=[12, 6],
-                            background=cls.ACCENT, foreground='white', bordercolor=cls.ACCENT)),
+            # Default button is a quiet secondary control. It used to be the
+            # accent fill, and since almost every button in the app is a
+            # plain TButton, a page showed five to ten equally loud blue
+            # blocks -- the primary action had nothing to stand out against.
+            # The accent is reserved for Primary.TButton (one per page plus
+            # the bottom action bar) so the eye lands on the action first.
+            ('TButton', dict(font=('Segoe UI', 10), padding=[12, 6],
+                            background=cls.SURFACE2, foreground=cls.FG,
+                            bordercolor=cls.BORDER)),
             ('TLabelframe', dict(background=cls.BG, foreground=cls.ACCENT, bordercolor=cls.BORDER)),
             ('TLabelframe.Label', dict(background=cls.BG, foreground=cls.ACCENT_TEXT,
                                        font=('Segoe UI', 10, 'bold'))),
@@ -201,9 +208,11 @@ class Theme:
               background=[('selected', cls.SURFACE), ('active', cls.SURFACE2)],
               foreground=[('selected', cls.FG), ('active', cls.FG)],
               expand=[('selected', [1, 1, 1, 0])])
-        s.map('TButton', background=[('active', cls.ACCENT_HOVER),
+        s.map('TButton', background=[('active', cls.CONTROL_BORDER),
+                                     ('pressed', cls.CONTROL_BORDER),
                                      ('disabled', cls.BG2)],
-              foreground=[('disabled', cls.FG_DIM)])
+              foreground=[('active', '#ffffff'),
+                          ('disabled', cls.FG_DIM)])
         s.map('Primary.TButton', background=[('active', cls.ACCENT_HOVER),
                                              ('pressed', cls.ACCENT),
                                              ('disabled', cls.SURFACE)],
