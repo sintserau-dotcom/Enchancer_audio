@@ -191,7 +191,10 @@ def main(argv):
     root.update_idletasks()
     root.update()
 
-    shots = [("restore", "gui-restore.png"), ("enhance", "gui-enhance.png")]
+    # Every page, not just the first two: the audit needs to see all nine
+    # (player, stems, mix, analysis, post-processing, system) to judge them.
+    pages = [page[2] for page in AudioEnhancerGUI.PAGES]
+    shots = [(page, f"gui-{page}.png") for page in pages]
     saved = []
     for page, filename in shots:
         try:
