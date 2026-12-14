@@ -19,6 +19,12 @@ import sys
 import tempfile
 from pathlib import Path
 
+# Running the file as scripts/.. puts ``tools/`` on sys.path, not the repo
+# root, so ``import ui`` would fail. Add the root explicitly.
+_ROOT = Path(__file__).resolve().parent.parent
+if str(_ROOT) not in sys.path:
+    sys.path.insert(0, str(_ROOT))
+
 
 def _pump(root, milliseconds=500):
     """Let Tk process events and paint before the frame is captured."""
