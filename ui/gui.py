@@ -925,14 +925,27 @@ class AudioEnhancerGUI:
             LOGGER.debug("Stop button state update failed", exc_info=True)
 
     def _set_busy(self, busy):
-        """Reflect a running task on the bottom bar: Stop on, Run off."""
+        """Reflect a running task on the bottom bar.
+
+        "Остановить" is enabled only when something can actually be stopped.
+        It used to light up for every task, but only the AI separation has a
+        cancel token, so pressing it during restore or analysis answered
+        "Нечего останавливать" -- a control that looks live and does nothing
+        is worse than a disabled one.
+        """
         def update():
             try:
+                stoppable = any(not token.cancelled
+                                for token in self._cancel_tokens.values())
                 if busy:
-                    self.stop_btn.state(["!disabled"])
+                    self.stop_btn.state(["!disabled" if stoppable else "disabled"])
+                    self.stop_btn.configure(
+                        text=("⏹  Остановить" if stoppable
+                              else "⏳  Идёт задача — не прерывается"))
                     self.run_btn.state(["disabled"])
                 else:
                     self.stop_btn.state(["disabled"])
+                    self.stop_btn.configure(text="⏹  Остановить")
                     self.run_btn.state(["!disabled"])
             except Exception:
                 LOGGER.debug("Action bar state update failed", exc_info=True)
@@ -3162,6 +3175,10 @@ class AudioEnhancerGUI:
             return
         token = CancelToken()
         self._cancel_tokens["ai"] = token
+        # The token exists only now: without this nudge the Stop button stayed
+        # "can't be interrupted" from _begin_task, which ran before the token.
+        self._set_busy(True)
+        self._refresh_menu_state()
         self._ui(self.ai_stop_btn.config, state=tk.NORMAL)
         threading.Thread(
             target=self._t_ai, args=(ai_in, ai_out, model, token), daemon=True
@@ -3176,6 +3193,9 @@ class AudioEnhancerGUI:
         self._ui(self.ai_stop_btn.config, state=tk.DISABLED)
         self._ui(self._log, "⏹ Запрошена отмена — ждём текущего шага…")
         self._status("Отмена разделения…", Theme.WARN)
+        # Token is cancelled now, so Stop must not stay lit.
+        self._set_busy(True)
+        self._refresh_menu_state()
 
     def _t_ai(self, ai_in, ai_out, model, token=None):
         token = token or CancelToken()
@@ -3204,8 +3224,8 @@ class AudioEnhancerGUI:
             self._ui(self._log, f"\nОШИБКА:\n{err}")
             self._status("Ошибка AI — см. лог", Theme.DANGER)
         finally:
-            self._end_task("ai")
             self._cancel_tokens.pop("ai", None)
+            self._end_task("ai")
             self._ui(self.ai_stop_btn.config, state=tk.DISABLED)
             self._ui(self._hide_pb, self.ai_pb)
             self._ui(self.ai_btn.config, state=tk.NORMAL)
