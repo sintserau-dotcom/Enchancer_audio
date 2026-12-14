@@ -121,6 +121,20 @@ def _capture_screen_region(root, out_path):
         return False
 
 
+def _capture_fullscreen(out_path):
+    """Grab the whole screen: the menu popup is a separate top-level window."""
+    try:
+        from PIL import ImageGrab
+    except Exception:
+        return False
+    try:
+        image = ImageGrab.grab(all_screens=True)
+        image.save(out_path)
+        return True
+    except Exception:
+        return False
+
+
 def _looks_like_a_window(path):
     """True when the file has real content, not a uniform blank frame."""
     try:
@@ -205,7 +219,11 @@ def main(argv):
             bar._toggle(0)
             _pump(root, 400)
             target = out_dir / "gui-menu.png"
-            ok = _capture_windows(root, target)
+            # The dropdown is its own borderless Toplevel, so a PrintWindow
+            # of the main window cannot contain it. The whole screen can.
+            ok = _capture_fullscreen(target)
+            if not ok or not _looks_like_a_window(target):
+                ok = _capture_windows(root, target)
             if not ok or not _looks_like_a_window(target):
                 ok = _capture_screen_region(root, target) and \
                     _looks_like_a_window(target)

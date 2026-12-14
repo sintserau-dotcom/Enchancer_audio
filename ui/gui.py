@@ -103,6 +103,90 @@ def _uses_grid(widget):
         return False
 
 
+
+
+class _ScrollablePage:
+    """A notebook page whose content scrolls vertically.
+
+    The first real Windows screenshot showed the 1024x768 runner screen
+    cutting the restore page off mid-way: the parameters card was clipped and
+    there was no way to reach the rest. A fixed window size is not the answer
+    - the content genuinely needs more height than a small screen offers - so
+    the page scrolls inside its tab while the action bar stays put.
+    """
+
+    def __init__(self, host, background):
+        self.container = host
+        self.inner = ttk.Frame(host)
+        self.canvas = tk.Canvas(host, highlightthickness=0, bd=0,
+                                background=background)
+        self.scrollbar = ttk.Scrollbar(host, orient=tk.VERTICAL,
+                                       command=self.canvas.yview)
+        self.canvas.configure(yscrollcommand=self.scrollbar.set)
+        self._window = self.canvas.create_window((0, 0), window=self.inner,
+                                                 anchor=tk.NW)
+        self._scrollbar_visible = False
+
+        self.canvas.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+        self.inner.bind("<Configure>", self._on_inner_configure, add="+")
+        self.canvas.bind("<Configure>", self._on_canvas_configure, add="+")
+        self.canvas.bind_all("<MouseWheel>", self._on_wheel, add="+")
+        self.canvas.bind_all("<Button-4>", self._on_wheel, add="+")
+        self.canvas.bind_all("<Button-5>", self._on_wheel, add="+")
+
+    # -- geometry ---------------------------------------------------------
+    def _on_inner_configure(self, _event=None):
+        try:
+            self.canvas.configure(scrollregion=self.canvas.bbox("all"))
+            self._sync_scrollbar()
+        except Exception:
+            pass
+
+    def _on_canvas_configure(self, event=None):
+        try:
+            width = event.width if event is not None else self.canvas.winfo_width()
+            self.canvas.itemconfigure(self._window, width=width)
+            self._sync_scrollbar()
+        except Exception:
+            pass
+
+    def _sync_scrollbar(self):
+        """Show the scrollbar only when the content is taller than the view."""
+        try:
+            needed = self.inner.winfo_reqheight() > self.canvas.winfo_height()
+        except Exception:
+            needed = False
+        if needed and not self._scrollbar_visible:
+            self.scrollbar.pack(side=tk.RIGHT, fill=tk.Y, before=self.canvas)
+            self._scrollbar_visible = True
+        elif not needed and self._scrollbar_visible:
+            self.scrollbar.pack_forget()
+            self._scrollbar_visible = False
+
+    # -- wheel ------------------------------------------------------------
+    def _contains(self, widget):
+        here = widget
+        while here is not None:
+            if here is self.canvas or here is self.inner:
+                return True
+            here = getattr(here, "master", None)
+        return False
+
+    def _on_wheel(self, event):
+        try:
+            widget = event.widget
+            if not self._contains(widget):
+                return
+            if getattr(event, "num", None) == 4 or getattr(event, "delta", 0) > 0:
+                step = -1
+            elif getattr(event, "num", None) == 5 or getattr(event, "delta", 0) < 0:
+                step = 1
+            else:
+                return
+            self.canvas.yview_scroll(step * 3, "units")
+        except Exception:
+            pass
+
 class AudioEnhancerGUI:
     def _stored(self, key):
         """Return the saved value for ``key``, or its factory default."""
@@ -990,6 +1074,7 @@ class AudioEnhancerGUI:
 
         self._subbooks = {}
         self._page_frames = {}
+        self._page_scroll = {}
         for group_title, keys in self.GROUPS:
             outer = ttk.Frame(nb)
             nb.add(outer, text=group_title)
@@ -1011,14 +1096,20 @@ class AudioEnhancerGUI:
                 # find the sub-notebook from any page name in it.
                 self._subbooks[key] = sub
             for key in keys:
-                frame = ttk.Frame(host)
+                # The tab holds a scrollable canvas; the builders draw into
+                # the canvas' inner frame, so every page gets vertical scroll
+                # without changing what a builder sees.
+                tab = ttk.Frame(host)
+                if sub is not None:
+                    sub.add(tab, text=title_for[key])
+                else:
+                    tab.pack(fill=tk.BOTH, expand=True, padx=12,
+                             pady=(10, 0))
+                page = _ScrollablePage(tab, Theme.BG)
+                frame = page.inner
                 setattr(self, attr_for[key], frame)
                 self._page_frames[key] = frame
-                if sub is not None:
-                    sub.add(frame, text=title_for[key])
-                else:
-                    frame.pack(fill=tk.BOTH, expand=True, padx=12,
-                               pady=(10, 0))
+                self._page_scroll[key] = page
                 builders[key]()
 
         # ── Action bar: the primary action never scrolls away ──
