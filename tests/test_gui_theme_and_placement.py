@@ -640,3 +640,78 @@ class CheckboxTickVisibilityTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+class MenuBarModelTest(unittest.TestCase):
+    """The menu is drawn from plain data so a headless test can check it."""
+
+    def _entries(self, recent=None):
+        from ui.menubar import menu_entries
+
+        called = []
+        actions = {key: (lambda k=key: called.append(k))
+                   for key in ("open", "run", "save", "reset", "clear_recent",
+                               "reset_zoom", "confidence_map", "room",
+                               "noise_check", "system_check", "open_config",
+                               "open_logs", "shortcuts", "about", "quit")}
+        entries = menu_entries(actions, recent or [],
+                               lambda path: called.append(path))
+        return entries, called
+
+    def _texts(self, entries):
+        found = []
+        for entry in entries:
+            kind = entry[0]
+            if kind == "separator":
+                continue
+            if kind == "cascade":
+                found.append(entry[1])
+                found.extend(self._texts(entry[2]))
+            else:
+                found.append(entry[1])
+        return found
+
+    def test_the_bar_has_the_four_expected_menus(self):
+        entries, _called = self._entries()
+        self.assertEqual([label for label, _e in entries],
+                         ["Файл", "Обработка", "Сервис", "Справка"])
+
+    def test_every_top_level_menu_has_items(self):
+        entries, _called = self._entries()
+        for label, items in entries:
+            with self.subTest(menu=label):
+                self.assertTrue(items, f"{label} opens an empty dropdown")
+
+    def test_shortcuts_are_shown_next_to_their_labels(self):
+        entries, _called = self._entries()
+        texts = []
+        for _label, items in entries:
+            texts.extend(self._texts(items))
+        joined = " | ".join(texts)
+        self.assertIn("Ctrl+O", joined)
+        self.assertIn("Ctrl+Q", joined)
+
+    def test_recent_files_appear_as_a_submenu(self):
+        entries, _called = self._entries(recent=["D:/work/a.wav"])
+        file_items = entries[0][1]
+        cascades = [item for item in file_items if item[0] == "cascade"]
+        self.assertTrue(cascades, "no recent submenu")
+        self.assertEqual(cascades[0][1], "Недавние")
+        labels = [child[1] for child in cascades[0][2]
+                  if child[0] == "command"]
+        self.assertIn("a.wav", labels)
+
+    def test_an_empty_recent_list_stays_visible_and_disabled(self):
+        entries, _called = self._entries(recent=[])
+        cascades = [item for item in entries[0][1] if item[0] == "cascade"]
+        children = [child for child in cascades[0][2] if child[0] == "command"]
+        self.assertEqual(len(children), 1)
+        self.assertFalse(children[0][3], "empty entry must be disabled")
+
+    def test_a_command_entry_invokes_the_action(self):
+        entries, called = self._entries()
+        file_items = entries[0][1]
+        open_entry = [item for item in file_items
+                      if item[0] == "command" and item[1].startswith("Открыть")]
+        self.assertEqual(len(open_entry), 1)
+        open_entry[0][2]()
+        self.assertEqual(called, ["open"])

@@ -111,6 +111,25 @@ class Theme:
             ('MenuBar.TFrame', dict(background=cls.SURFACE)),
             ('Menu.TFrame', dict(background=cls.SURFACE)),
             ('MenuSep.TFrame', dict(background=cls.BORDER)),
+            # The page scrollbar was left at the clam default: a near-white
+            # trough with light arrows that stood out on a dark page and
+            # rendered as broken white strips in a PrintWindow capture.
+            ('Vertical.TScrollbar', dict(background=cls.SURFACE2,
+                                         troughcolor=cls.BG,
+                                         bordercolor=cls.BG,
+                                         darkcolor=cls.SURFACE2,
+                                         lightcolor=cls.SURFACE2,
+                                         arrowcolor=cls.FG_DIM,
+                                         gripcount=0,
+                                         arrowsize=13)),
+            ('Horizontal.TScrollbar', dict(background=cls.SURFACE2,
+                                           troughcolor=cls.BG,
+                                           bordercolor=cls.BG,
+                                           darkcolor=cls.SURFACE2,
+                                           lightcolor=cls.SURFACE2,
+                                           arrowcolor=cls.FG_DIM,
+                                           gripcount=0,
+                                           arrowsize=13)),
             ('Menu.TButton', dict(font=('Segoe UI', 10), padding=[12, 6],
                                   background=cls.SURFACE, foreground=cls.FG,
                                   bordercolor=cls.SURFACE)),
@@ -184,6 +203,14 @@ class Theme:
         s.map('Menu.TButton', background=[('active', cls.SURFACE2),
                                           ('pressed', cls.SURFACE2)],
               foreground=[('active', cls.ACCENT_TEXT)])
+        s.map('Vertical.TScrollbar',
+              background=[('active', cls.CONTROL_BORDER),
+                          ('pressed', cls.ACCENT)],
+              arrowcolor=[('active', cls.ACCENT_TEXT)])
+        s.map('Horizontal.TScrollbar',
+              background=[('active', cls.CONTROL_BORDER),
+                          ('pressed', cls.ACCENT)],
+              arrowcolor=[('active', cls.ACCENT_TEXT)])
         s.map('MenuItem.TButton', background=[('active', cls.ACCENT),
                                               ('pressed', cls.ACCENT)],
               foreground=[('active', '#ffffff'), ('disabled', cls.FG_DIM)])

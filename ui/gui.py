@@ -117,8 +117,10 @@ class _ScrollablePage:
 
     def __init__(self, host, background):
         self.container = host
+        # yscrollincrement keeps wheel steps uniform; without it Tk scrolls
+        # by a fraction of the viewport and the scrollbar thumb jumps.
         self.canvas = tk.Canvas(host, highlightthickness=0, bd=0,
-                                background=background)
+                                background=background, yscrollincrement=24)
         # The inner frame must be a child of the canvas. As a sibling it was
         # created first and the canvas, packed afterwards, stacked on top of
         # it: the page rendered completely blank (seen on the next real
