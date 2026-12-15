@@ -22,10 +22,14 @@ class Theme:
     SURFACE2 = '#1f1f33'      # card, raised / hovered
     CARD = SURFACE            # kept: older code refers to Theme.CARD
     ENTRY_BG = '#101019'
-    ACCENT = '#4c6ef5'
-    ACCENT_HOVER = '#5c7cfa'
+    # White text on the button fill must reach 4.5:1 (WCAG AA). The old
+    # #4c6ef5 gave 4.32:1 -- just under, on the one control every screen has.
+    # #3b5bdb gives 5.67:1 and still reads as the same blue family; hover is
+    # one step lighter at 4.98:1.
+    ACCENT = '#3b5bdb'
+    ACCENT_HOVER = '#4263eb'
     ACCENT_TEXT = '#91a7ff'
-    ACCENT2 = '#4c6ef5'       # kept: the pressed state in Theme.map uses it
+    ACCENT2 = '#3b5bdb'       # kept: the pressed state in Theme.map uses it
     SUCCESS = '#20c997'
     WARN = '#ffd43b'
     DANGER = '#ff6b6b'
@@ -51,8 +55,15 @@ class Theme:
             ('TNotebook', dict(background=cls.BG, bordercolor=cls.BORDER)),
             ('TNotebook.Tab', dict(background=cls.BG2, foreground=cls.FG,
                                    font=('Segoe UI', 11, 'bold'), padding=[14, 6])),
-            ('TButton', dict(font=('Segoe UI', 10, 'bold'), padding=[12, 6],
-                            background=cls.ACCENT, foreground='white', bordercolor=cls.ACCENT)),
+            # Default button is a quiet secondary control. It used to be the
+            # accent fill, and since almost every button in the app is a
+            # plain TButton, a page showed five to ten equally loud blue
+            # blocks -- the primary action had nothing to stand out against.
+            # The accent is reserved for Primary.TButton (one per page plus
+            # the bottom action bar) so the eye lands on the action first.
+            ('TButton', dict(font=('Segoe UI', 10), padding=[12, 6],
+                            background=cls.SURFACE2, foreground=cls.FG,
+                            bordercolor=cls.BORDER)),
             ('TLabelframe', dict(background=cls.BG, foreground=cls.ACCENT, bordercolor=cls.BORDER)),
             ('TLabelframe.Label', dict(background=cls.BG, foreground=cls.ACCENT_TEXT,
                                        font=('Segoe UI', 10, 'bold'))),
@@ -94,6 +105,14 @@ class Theme:
                                        bordercolor=cls.BORDER,
                                        lightcolor=cls.ACCENT_TEXT,
                                        darkcolor=cls.BG2)),
+            # Same problem as TCombobox: under clam the spinbox field is white
+            # while the text is light, so the LUFS/dBTP targets on the
+            # auto-mastering page rendered as two empty white boxes.
+            ('TSpinbox', dict(fieldbackground=cls.ENTRY_BG, background=cls.BG2,
+                              foreground=cls.FG, arrowcolor=cls.ACCENT_TEXT,
+                              bordercolor=cls.BORDER, lightcolor=cls.BG2,
+                              darkcolor=cls.BG2, insertcolor=cls.FG,
+                              padding=4)),
             ('TProgressbar', dict(background=cls.ACCENT, troughcolor=cls.BG2)),
             # One scale, three steps. The old theme used 16/9/8 with the same
             # weight everywhere, so a heading, a hint and a value all carried
@@ -106,6 +125,45 @@ class Theme:
                                  background=cls.BG)),
             ('Section.TLabel', dict(font=('Segoe UI Semibold', 11),
                                     foreground=cls.ACCENT_TEXT, background=cls.BG)),
+            # Custom menu bar (tk.Menu is painted by the OS on Windows and
+            # ignores colours there, so the bar is made of ttk widgets).
+            ('MenuBar.TFrame', dict(background=cls.SURFACE)),
+            ('Menu.TFrame', dict(background=cls.SURFACE)),
+            ('MenuSep.TFrame', dict(background=cls.BORDER)),
+            # The page scrollbar was left at the clam default: a near-white
+            # trough with light arrows that stood out on a dark page and
+            # rendered as broken white strips in a PrintWindow capture.
+            ('Vertical.TScrollbar', dict(background=cls.SURFACE2,
+                                         troughcolor=cls.BG,
+                                         bordercolor=cls.BG,
+                                         darkcolor=cls.SURFACE2,
+                                         lightcolor=cls.SURFACE2,
+                                         arrowcolor=cls.FG_DIM,
+                                         gripcount=0,
+                                         arrowsize=13)),
+            ('Horizontal.TScrollbar', dict(background=cls.SURFACE2,
+                                           troughcolor=cls.BG,
+                                           bordercolor=cls.BG,
+                                           darkcolor=cls.SURFACE2,
+                                           lightcolor=cls.SURFACE2,
+                                           arrowcolor=cls.FG_DIM,
+                                           gripcount=0,
+                                           arrowsize=13)),
+            ('Menu.TButton', dict(font=('Segoe UI', 10), padding=[12, 6],
+                                  background=cls.SURFACE, foreground=cls.FG,
+                                  bordercolor=cls.SURFACE)),
+            # The open menu keeps its button lit, so the dropdown is visibly
+            # attached to the bar instead of floating over the page.
+            ('MenuOn.TButton', dict(font=('Segoe UI Semibold', 10),
+                                    padding=[12, 6], background=cls.SURFACE2,
+                                    foreground=cls.ACCENT_TEXT,
+                                    bordercolor=cls.SURFACE2)),
+            ('MenuItem.TButton', dict(font=('Segoe UI', 10), padding=[10, 6],
+                                      background=cls.SURFACE, foreground=cls.FG,
+                                      bordercolor=cls.SURFACE, anchor='w')),
+            ('MenuItem.TLabel', dict(background=cls.SURFACE,
+                                     foreground=cls.FG_DIM,
+                                     font=('Segoe UI Semibold', 10))),
             ('Card.TFrame', dict(background=cls.SURFACE)),
             ('Card.TLabel', dict(background=cls.SURFACE, foreground=cls.FG)),
             ('CardHint.TLabel', dict(background=cls.SURFACE, foreground=cls.FG_DIM,
@@ -150,9 +208,11 @@ class Theme:
               background=[('selected', cls.SURFACE), ('active', cls.SURFACE2)],
               foreground=[('selected', cls.FG), ('active', cls.FG)],
               expand=[('selected', [1, 1, 1, 0])])
-        s.map('TButton', background=[('active', cls.ACCENT_HOVER),
+        s.map('TButton', background=[('active', cls.CONTROL_BORDER),
+                                     ('pressed', cls.CONTROL_BORDER),
                                      ('disabled', cls.BG2)],
-              foreground=[('disabled', cls.FG_DIM)])
+              foreground=[('active', '#ffffff'),
+                          ('disabled', cls.FG_DIM)])
         s.map('Primary.TButton', background=[('active', cls.ACCENT_HOVER),
                                              ('pressed', cls.ACCENT),
                                              ('disabled', cls.SURFACE)],
@@ -167,6 +227,30 @@ class Theme:
                                           ('pressed', cls.SURFACE2)])
         s.map('ChipOn.TButton', background=[('active', cls.ACCENT_HOVER),
                                             ('pressed', cls.ACCENT)])
+        s.map('Menu.TButton', background=[('active', cls.SURFACE2),
+                                          ('pressed', cls.SURFACE2)],
+              foreground=[('active', cls.ACCENT_TEXT)])
+        s.map('Vertical.TScrollbar',
+              background=[('active', cls.CONTROL_BORDER),
+                          ('pressed', cls.ACCENT)],
+              arrowcolor=[('active', cls.ACCENT_TEXT)])
+        s.map('Horizontal.TScrollbar',
+              background=[('active', cls.CONTROL_BORDER),
+                          ('pressed', cls.ACCENT)],
+              arrowcolor=[('active', cls.ACCENT_TEXT)])
+        # Highlighted row is one step lighter than the popup, not a solid
+        # accent block: a full-width blue stripe on a 5-item menu shouted
+        # louder than the page it was covering.
+        s.map('MenuItem.TButton', background=[('active', cls.SURFACE2),
+                                              ('pressed', cls.SURFACE2)],
+              foreground=[('active', cls.FG), ('disabled', cls.FG_DIM)])
+        s.map('MenuOn.TButton', background=[('active', cls.SURFACE2)],
+              foreground=[('active', cls.ACCENT_TEXT)])
+        s.map('TSpinbox', fieldbackground=[('readonly', cls.ENTRY_BG),
+                                           ('disabled', cls.BG2)],
+              foreground=[('disabled', cls.FG_DIM)],
+              arrowcolor=[('active', cls.ACCENT_TEXT)],
+              bordercolor=[('focus', cls.ACCENT)])
         # The indicator is a white square with a black tick unless it is
         # remapped; only -background, -foreground, -indicatorbackground and
         # -indicatorforeground are configurable on it here. The tick is drawn

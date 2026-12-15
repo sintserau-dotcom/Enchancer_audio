@@ -35,7 +35,7 @@
 - [`mixer.py`](../core/mixer.py) — сведение стемов Demucs на 4/6 дорожек, возвращает `(audio, sr, headroom_db)`;
 - [`realtime_eq.py`](../core/realtime_eq.py) — рендер живого превью той же цепочкой, что и экспорт: шумоподавление, гейт, сибилянты, EQ, компрессор, gain, reverb, лимитер;
 - [`separator.py`](../core/separator.py) — AI-разделение через Demucs;
-- [`antidetect.py`](../core/antidetect.py) — дополнительная постобработка аудио.
+- [`antidetect.py`](../core/antidetect.py) — постобработка (антидетект): ресемплинг, pitch/tempo, окраска, room tone, dither.
 
 ## `shared/`
 
@@ -71,7 +71,7 @@
 - [`test_cancel_and_dnd.py`](../tests/test_cancel_and_dnd.py) — отмена разделения, очистка недописанных стемов, разбор путей при перетаскивании и зум графиков;
 - [`test_settings_and_presets.py`](../tests/test_settings_and_presets.py) — сохранение и восстановление настроек, устойчивость к повреждённому файлу, диапазоны пресетов, горячие клавиши и DPI.
 
-Всего 212 тестов, два GUI-теста пропускаются вне Windows. Временные тестовые файлы, логи, стемы и экспорты исключены через [`.gitignore`](../.gitignore).
+Всего 285 тестов, два GUI-теста пропускаются вне Windows. Временные тестовые файлы, логи, стемы и экспорты исключены через [`.gitignore`](../.gitignore).
 
 ## Android
 

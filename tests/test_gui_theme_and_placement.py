@@ -20,7 +20,10 @@ created *and* which of them were handed to a geometry manager, so a button
 that is built inside another call and then dropped is detectable without Tk.
 """
 
+import os
+import re
 import sys
+import tempfile
 import types
 import unittest
 
@@ -640,3 +643,763 @@ class CheckboxTickVisibilityTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+class MenuBarModelTest(unittest.TestCase):
+    """The menu is drawn from plain data so a headless test can check it."""
+
+    def _entries(self, recent=None, state=None):
+        from ui.menubar import menu_entries
+
+        called = []
+        actions = {key: (lambda k=key: called.append(k))
+                   for key in ("open", "run", "save", "stop", "reset",
+                               "clear_recent", "reset_zoom", "confidence_map",
+                               "room", "noise_check", "system_check",
+                               "open_config", "open_logs", "open_result",
+                               "shortcuts", "about", "quit")}
+        entries = menu_entries(actions, recent or [],
+                               lambda path: called.append(path), state=state)
+        return entries, called
+
+    def _menu(self, entries, label):
+        for name, items in entries:
+            if name == label:
+                return items
+        raise AssertionError(f"no menu {label!r}")
+
+    def _command(self, items, prefix):
+        found = [item for item in items
+                 if item[0] == "command" and item[1].startswith(prefix)]
+        if len(found) != 1:
+            raise AssertionError(f"expected one command starting {prefix!r}, "
+                                 f"got {[item[1] for item in found]}")
+        return found[0]
+
+    def _texts(self, entries):
+        found = []
+        for entry in entries:
+            kind = entry[0]
+            if kind == "separator":
+                continue
+            if kind == "cascade":
+                found.append(entry[1])
+                found.extend(self._texts(entry[2]))
+            else:
+                found.append(entry[1])
+        return found
+
+    def test_the_bar_has_the_expected_menus(self):
+        entries, _called = self._entries()
+        self.assertEqual([label for label, _e in entries],
+                         ["Файл", "Запуск", "Инструменты", "Сервис",
+                          "Справка"])
+
+    def test_the_run_menu_is_not_named_after_the_tab_group(self):
+        # "Обработка" is the name of a tab group; a menu of the same name that
+        # only runs the open page was a false promise.
+        entries, _called = self._entries()
+        labels = [label for label, _e in entries]
+        self.assertNotIn("Обработка", labels)
+
+    def test_every_top_level_menu_has_items(self):
+        entries, _called = self._entries()
+        for label, items in entries:
+            with self.subTest(menu=label):
+                self.assertTrue(items, f"{label} opens an empty dropdown")
+
+    def test_shortcuts_are_shown_next_to_their_labels(self):
+        entries, _called = self._entries()
+        texts = []
+        for _label, items in entries:
+            texts.extend(self._texts(items))
+        joined = " | ".join(texts)
+        self.assertIn("Ctrl+O", joined)
+        self.assertIn("Ctrl+Q", joined)
+
+    def test_recent_files_appear_as_a_submenu(self):
+        entries, _called = self._entries(recent=["D:/work/a.wav"])
+        file_items = entries[0][1]
+        cascades = [item for item in file_items if item[0] == "cascade"]
+        self.assertTrue(cascades, "no recent submenu")
+        self.assertEqual(cascades[0][1], "Недавние")
+        labels = [child[1] for child in cascades[0][2]
+                  if child[0] == "command"]
+        self.assertTrue(any(label.startswith("a.wav") for label in labels),
+                        f"file name missing from {labels}")
+        self.assertTrue(any("D:/work" in label for label in labels),
+                        "the folder is what tells two same-named files apart")
+
+    def test_an_empty_recent_list_stays_visible_and_disabled(self):
+        entries, _called = self._entries(recent=[])
+        cascades = [item for item in entries[0][1] if item[0] == "cascade"]
+        children = [child for child in cascades[0][2] if child[0] == "command"]
+        self.assertEqual(len(children), 1)
+        self.assertFalse(children[0][3], "empty entry must be disabled")
+
+    def test_a_command_entry_invokes_the_action(self):
+        entries, called = self._entries()
+        file_items = entries[0][1]
+        open_entry = [item for item in file_items
+                      if item[0] == "command"
+                      and item[1].startswith("Открыть файл")]
+        self.assertEqual(len(open_entry), 1)
+        open_entry[0][2]()
+        self.assertEqual(called, ["open"])
+
+    def test_the_file_menu_offers_the_result_folder(self):
+        # №14: after a save the folder must be one menu click away.
+        entries, called = self._entries()
+        file_items = entries[0][1]
+        result_entry = [item for item in file_items
+                        if item[0] == "command"
+                        and item[1].startswith("Открыть папку с результатом")]
+        self.assertEqual(len(result_entry), 1)
+        self.assertTrue(result_entry[0][3], "the item must be clickable")
+        result_entry[0][2]()
+        self.assertEqual(called, ["open_result"])
+
+
+class MenuStateTest(unittest.TestCase):
+    """The menu must not offer actions the open page cannot perform.
+
+    Before this, "Запустить" and "Сохранить" were always enabled and only
+    wrote a grey status line after the click ("На этой странице нет действия
+    «Запустить»"). The page now decides: items are greyed out up front.
+    """
+
+    def _entries(self, state):
+        from ui.menubar import menu_entries
+
+        actions = {key: (lambda: None) for key in
+                   ("open", "run", "save", "stop", "reset", "clear_recent",
+                    "reset_zoom", "confidence_map", "room", "noise_check",
+                    "system_check", "open_config", "open_logs", "open_result",
+                    "shortcuts", "about", "quit")}
+        return menu_entries(actions, [], None, state=state)
+
+    @staticmethod
+    def _menu(entries, label):
+        return dict(entries)[label]
+
+    @staticmethod
+    def _enabled(items, prefix):
+        for item in items:
+            if item[0] == "command" and item[1].startswith(prefix):
+                return item[3]
+        raise AssertionError(f"no command {prefix!r}")
+
+    def test_run_is_disabled_on_a_page_without_it(self):
+        from ui.menubar import menu_state
+
+        entries = self._entries(menu_state("system"))
+        run_menu = self._menu(entries, "Запуск")
+        self.assertFalse(self._enabled(run_menu, "Запустить"))
+        self.assertFalse(self._enabled(run_menu, "Сохранить"))
+        self.assertFalse(self._enabled(run_menu, "Сбросить"))
+
+    def test_run_is_enabled_on_a_processing_page(self):
+        from ui.menubar import menu_state
+
+        entries = self._entries(menu_state("restore"))
+        run_menu = self._menu(entries, "Запуск")
+        self.assertTrue(self._enabled(run_menu, "Запустить"))
+        self.assertTrue(self._enabled(run_menu, "Сохранить"))
+        self.assertTrue(self._enabled(run_menu, "Сбросить"))
+
+    def test_reset_only_on_pages_that_have_defaults(self):
+        from ui.menubar import menu_state
+
+        for page in ("mix", "ai", "analyze", "auto_master"):
+            with self.subTest(page=page):
+                entries = self._entries(menu_state(page))
+                self.assertFalse(
+                    self._enabled(self._menu(entries, "Запуск"), "Сбросить"),
+                    f"{page} has no defaults to return to")
+
+    def test_a_running_task_disables_run_and_enables_stop_only_if_stoppable(self):
+        from ui.menubar import menu_state
+
+        # Restore cannot be cancelled: no Stop token exists for it.
+        entries = self._entries(menu_state("restore", busy=True, can_stop=False))
+        run_menu = self._menu(entries, "Запуск")
+        self.assertFalse(self._enabled(run_menu, "Запустить"))
+        self.assertFalse(self._enabled(run_menu, "Сохранить"))
+        self.assertFalse(self._enabled(run_menu, "Остановить"))
+
+        # AI separation can be stopped.
+        entries = self._entries(menu_state("ai", busy=True, can_stop=True))
+        run_menu = self._menu(entries, "Запуск")
+        self.assertTrue(self._enabled(run_menu, "Остановить"))
+
+    def test_stop_is_disabled_when_nothing_is_running(self):
+        from ui.menubar import menu_state
+
+        entries = self._entries(menu_state("ai", busy=False, can_stop=True))
+        self.assertFalse(
+            self._enabled(self._menu(entries, "Запуск"), "Остановить"),
+            "a Stop item that is always enabled is noise when idle")
+
+    def test_analysis_tools_need_a_file(self):
+        from ui.menubar import menu_state
+
+        without = self._menu(self._entries(menu_state("analyze", has_file=False)),
+                             "Инструменты")
+        with_file = self._menu(self._entries(menu_state("analyze", has_file=True)),
+                               "Инструменты")
+        self.assertFalse(self._enabled(without, "Карта уверенности"))
+        self.assertTrue(self._enabled(with_file, "Карта уверенности"))
+
+    def test_result_folder_item_is_gated_by_a_saved_result(self):
+        # №14: before the first save there is no folder to open, so the item
+        # must be grey rather than a click that answers "нет результата".
+        from ui.menubar import menu_state
+
+        without = self._menu(
+            self._entries(menu_state("restore", has_result=False)), "Файл")
+        with_result = self._menu(
+            self._entries(menu_state("restore", has_result=True)), "Файл")
+        self.assertFalse(
+            self._enabled(without, "Открыть папку с результатом"))
+        self.assertTrue(
+            self._enabled(with_result, "Открыть папку с результатом"))
+
+    def test_unknown_page_fails_closed(self):
+        from ui.menubar import menu_state
+
+        state = menu_state("nonsense")
+        self.assertFalse(state["can_run"])
+        self.assertFalse(state["can_save"])
+        self.assertFalse(state["can_reset"])
+
+    def test_reset_shortcut_does_not_collide_with_undo(self):
+        from ui.menubar import SHORTCUTS
+
+        self.assertNotIn("<Control-z>", SHORTCUTS,
+                         "Ctrl+Z must stay undo inside a text field")
+        self.assertIn("<Control-Shift-z>", SHORTCUTS)
+
+    def test_menu_bar_is_reachable_from_the_keyboard(self):
+        from ui.menubar import SHORTCUTS
+
+        self.assertIn("<F10>", SHORTCUTS)
+
+
+class MenuKeyboardTest(unittest.TestCase):
+    """Keyboard model of the custom bar, exercised on the recording stub.
+
+    F10 opened nothing before: menu buttons had takefocus=False and no key
+    handler existed, so the menu was mouse-only. These check the state machine
+    -- open, move, open submenu, activate, close -- without a display.
+    """
+
+    class _Bar:
+        """Build a CustomMenuBar against the stub Tk."""
+
+        @staticmethod
+        def make(state=None):
+            import tkinter as tk
+            from ui.menubar import CustomMenuBar, menu_entries
+            from ui.theme import Theme
+
+            actions = {key: (lambda: None) for key in
+                       ("open", "run", "save", "stop", "reset", "clear_recent",
+                        "reset_zoom", "confidence_map", "room", "noise_check",
+                        "system_check", "open_config", "open_logs",
+                        "open_result", "shortcuts", "about", "quit")}
+            root = tk.Tk()
+            bar = CustomMenuBar(root, Theme)
+            for label, entries in menu_entries(
+                    actions, ["D:/work/a.wav"], None, state=state):
+                bar.add_menu(label, entries)
+            bar.build()
+            return bar
+
+    def test_f10_opens_the_first_menu_and_highlights_the_first_item(self):
+        bar = self._Bar.make()
+        handler = bar._on_f10(None)
+        self.assertEqual(handler, "break")
+        self.assertEqual(bar._open_index, 0)
+        self.assertIsNotNone(bar._popup)
+        # First enabled command row is highlighted
+        self.assertIsNotNone(bar._focus_index)
+        kind, _widget, _payload = bar._items[bar._focus_index]
+        self.assertEqual(kind, "command")
+        bar.close()
+
+    def test_f10_again_closes_the_menu(self):
+        bar = self._Bar.make()
+        bar._on_f10(None)
+        self.assertIsNotNone(bar._popup)
+        bar._on_f10(None)
+        self.assertIsNone(bar._popup)
+        self.assertIsNone(bar._open_index)
+
+    def test_down_and_up_move_between_enabled_items_only(self):
+        bar = self._Bar.make()
+        bar._open(0, focus=0)
+        first = bar._focus_index
+        bar._move(1)
+        second = bar._focus_index
+        self.assertNotEqual(first, second)
+        bar._move(-1)
+        self.assertEqual(bar._focus_index, first)
+        for row in (first, second):
+            self.assertEqual(bar._items[row][0], "command")
+        bar.close()
+
+    def test_left_and_right_walk_the_top_row(self):
+        bar = self._Bar.make()
+        bar._open(0, focus=0)
+        bar._on_right(None)
+        self.assertEqual(bar._open_index, 1)
+        bar._on_left(None)
+        self.assertEqual(bar._open_index, 0)
+        bar.close()
+
+    def test_right_on_a_cascade_opens_its_submenu(self):
+        bar = self._Bar.make()
+        bar._open(0, focus=0)
+        # find the "Недавние" cascade row
+        row = next(i for i, item in enumerate(bar._items)
+                   if item[0] == "cascade")
+        bar._focus(row)
+        bar._on_right(None)
+        self.assertIsNotNone(bar._subpopup)
+        self.assertIsNotNone(bar._sub_focus)
+        bar.close()
+
+    def test_escape_closes_the_submenu_first_then_the_menu(self):
+        bar = self._Bar.make()
+        bar._open(0, focus=0)
+        row = next(i for i, item in enumerate(bar._items)
+                   if item[0] == "cascade")
+        bar._open_submenu_at(row, focus=0)
+        self.assertIsNotNone(bar._subpopup)
+        bar._on_escape(None)
+        self.assertIsNone(bar._subpopup, "first Escape closes the submenu")
+        self.assertIsNotNone(bar._popup, "the dropdown stays open")
+        bar._on_escape(None)
+        self.assertIsNone(bar._popup, "second Escape closes the dropdown")
+        self.assertIsNone(bar._open_index)
+
+    def test_keys_do_nothing_while_no_menu_is_open(self):
+        bar = self._Bar.make()
+        self.assertIsNone(bar._on_escape(None))
+        self.assertIsNone(bar._on_right(None))
+        self.assertIsNone(bar._on_left(None))
+        self.assertIsNone(bar._on_return(None))
+        self.assertIsNone(bar._move(1))
+
+    def test_return_invokes_the_highlighted_command(self):
+        bar = self._Bar.make()
+        bar._open(0, focus=0)
+        invoked = []
+        bar._invoke = invoked.append
+        expected = bar._items[bar._focus_index][1]
+        bar._on_return(None)
+        self.assertEqual(invoked, [expected],
+                         "Return must invoke the highlighted row")
+        self.assertIsNone(bar._popup, "activating an item closes the menu")
+
+    def test_close_returns_the_top_button_style(self):
+        bar = self._Bar.make()
+        bar._open(0, focus=0)
+        button = bar._menus[0][2]
+        self.assertEqual(button._ctor.get("style", "Menu.TButton"),
+                         "Menu.TButton")
+        bar.close()
+
+    def test_a_disabled_menu_has_nothing_for_the_keyboard_to_land_on(self):
+        from ui.menubar import menu_state
+
+        # On "Система" nothing is running and the page has no run action, so
+        # every item of "Запуск" is disabled. Disabled rows are never appended
+        # to the focus list, which is what makes Up/Down skip them.
+        bar = self._Bar.make(state=menu_state("system"))
+        bar._open(1, focus=0)
+        self.assertEqual(bar._items, [],
+                         "a fully disabled menu must expose no focusable rows")
+        self.assertEqual(bar._move(1), "break")
+        bad = [item for item in bar._items
+               if item[0] == "command" and item[2] is None]
+        self.assertEqual(bad, [])
+        bar.close()
+
+    def test_clicks_inside_the_popup_do_not_close_it(self):
+        bar = self._Bar.make()
+        bar._open(0, focus=0)
+
+        class _Event:
+            def __init__(self, widget):
+                self.widget = widget
+
+        # Simulate a press on the popup frame: it must survive the handler,
+        # otherwise the button's command (fires on release) would be lost.
+        bar._on_root_click(_Event(bar._popup))
+        self.assertIsNotNone(bar._popup)
+        bar.close()
+
+
+class GuiMenuWiringTest(unittest.TestCase):
+    """The window's own menu wiring: page -> state, save-as -> destination."""
+
+    class _Var:
+        def __init__(self, value=""):
+            self._v = value
+
+        def get(self):
+            return self._v
+
+        def set(self, value):
+            self._v = value
+
+    def _app(self, page="restore"):
+        from ui import gui
+
+        app = gui.AudioEnhancerGUI.__new__(gui.AudioEnhancerGUI)
+        app._menu_bar = None
+        app._busy_tasks = set()
+        app._cancel_tokens = {}
+        app._current_page = lambda: page
+        app._status = lambda *a, **kw: None
+        app.input_path = self._Var("")
+        app.output_path = self._Var("")
+        app.analyze_path = self._Var("")
+        app.ad_input = self._Var("")
+        app.auto_master_input = self._Var("")
+        app.ai_input_path = self._Var("")
+        return app
+
+    def test_menu_state_follows_the_open_page(self):
+        app = self._app("system")
+        self.assertFalse(app._menu_state()["can_run"])
+        app._current_page = lambda: "restore"
+        self.assertTrue(app._menu_state()["can_run"])
+
+    def test_menu_state_reports_busy_and_stoppable(self):
+        app = self._app("ai")
+        app._busy_tasks = {"ai"}
+
+        class _Token:
+            cancelled = False
+
+        app._cancel_tokens = {"ai": _Token()}
+        state = app._menu_state()
+        self.assertTrue(state["busy"])
+        self.assertTrue(state["can_stop"])
+
+    def test_has_any_file_sees_paths_on_any_page(self):
+        app = self._app("system")
+        self.assertFalse(app._has_any_file())
+        app.analyze_path.set("D:/work/take.wav")
+        self.assertTrue(app._has_any_file())
+
+    def test_save_as_asks_for_a_destination_and_then_runs(self):
+        app = self._app("restore")
+        ran = []
+        app._run_current_tab = lambda: ran.append("run")
+        asked = []
+
+        from ui import gui as gui_module
+        original = gui_module.filedialog.asksaveasfilename
+        gui_module.filedialog.asksaveasfilename = (
+            lambda **kw: asked.append(kw) or "D:/work/out.wav")
+        try:
+            app._save_as_current_tab()
+        finally:
+            gui_module.filedialog.asksaveasfilename = original
+        self.assertEqual(len(asked), 1, "the dialog must open exactly once")
+        self.assertEqual(app.output_path.get(), "D:/work/out.wav")
+        self.assertEqual(ran, ["run"], "after choosing a path the page runs")
+
+    def test_save_as_cancelled_does_nothing(self):
+        app = self._app("restore")
+        ran = []
+        app._run_current_tab = lambda: ran.append("run")
+        from ui import gui as gui_module
+        original = gui_module.filedialog.asksaveasfilename
+        gui_module.filedialog.asksaveasfilename = lambda **kw: ""
+        try:
+            app._save_as_current_tab()
+        finally:
+            gui_module.filedialog.asksaveasfilename = original
+        self.assertEqual(ran, [], "a cancelled dialog must not start work")
+        self.assertEqual(app.output_path.get(), "")
+
+    def test_save_as_is_rejected_on_a_page_without_a_file_result(self):
+        app = self._app("system")
+        ran = []
+        app._run_current_tab = lambda: ran.append("run")
+        app._save_as_current_tab()
+        self.assertEqual(ran, [])
+
+    def test_run_on_a_page_without_handler_says_so_in_words(self):
+        app = self._app("system")
+        messages = []
+        app._status = lambda msg, *a, **kw: messages.append(msg)
+        app._run_current_tab()
+        self.assertEqual(len(messages), 1)
+        self.assertIn("Обработка", messages[0])
+
+    def test_every_run_handler_exists(self):
+        from ui import gui
+
+        for page, name in gui.AudioEnhancerGUI.RUN_HANDLERS.items():
+            with self.subTest(page=page):
+                self.assertTrue(callable(getattr(gui.AudioEnhancerGUI, name, None)),
+                                f"{page} points at missing {name}")
+        for page, name in gui.AudioEnhancerGUI.SAVE_TARGETS.items():
+            self.assertIn(page, gui.AudioEnhancerGUI.RUN_HANDLERS,
+                          f"{page} can save but cannot run")
+
+
+class SaveFlowTopFiveTest(unittest.TestCase):
+    """The top-five quick fixes from docs/UX_AUDIT_2.md §7.
+
+    №2 silent overwrite, №4 real progress on enhance, Н1 status contrast,
+    №14 «Открыть папку с результатом», №5 one name for the antidetect page.
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        from ui import gui
+        from ui.theme import Theme
+
+        cls.gui = gui
+        cls.Theme = Theme
+
+    def _app(self):
+        return self.gui.AudioEnhancerGUI.__new__(self.gui.AudioEnhancerGUI)
+
+    # -- №2: nothing is overwritten without an explicit Yes ---------------
+
+    def test_a_new_file_is_written_without_asking(self):
+        app = self._app()
+        asked = []
+        original = self.gui.messagebox.askyesno
+        self.gui.messagebox.askyesno = (
+            lambda *a, **kw: asked.append(a) or True)
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                out = os.path.join(tmp, "fresh.wav")
+                self.assertTrue(app._confirm_overwrite(out))
+        finally:
+            self.gui.messagebox.askyesno = original
+        self.assertEqual(asked, [], "a missing file must not raise a dialog")
+
+    def test_an_existing_file_asks_and_the_answer_is_honoured(self):
+        app = self._app()
+        for answer in (False, True):
+            with self.subTest(answer=answer):
+                with tempfile.TemporaryDirectory() as tmp:
+                    out = os.path.join(tmp, "old.wav")
+                    with open(out, "w", encoding="utf-8"):
+                        pass
+                    asked = []
+                    original = self.gui.messagebox.askyesno
+
+                    def reply(*a, _answer=answer, _asked=asked):
+                        _asked.append(a)
+                        return _answer
+
+                    self.gui.messagebox.askyesno = reply
+                    try:
+                        result = app._confirm_overwrite(out)
+                    finally:
+                        self.gui.messagebox.askyesno = original
+                    self.assertEqual(len(asked), 1)
+                    self.assertIn(out, asked[0][1],
+                                 "the dialog must name the file at risk")
+                    self.assertEqual(result, answer)
+
+    def test_the_source_file_is_never_overwritten(self):
+        # auto mastering already refused this; the other pages must too.
+        app = self._app()
+        with tempfile.TemporaryDirectory() as tmp:
+            src = os.path.join(tmp, "take.wav")
+            with open(src, "w", encoding="utf-8"):
+                pass
+            asked = []
+            original = self.gui.messagebox.askyesno
+            self.gui.messagebox.askyesno = (
+                lambda *a, **kw: asked.append(a) or True)
+            try:
+                self.assertFalse(app._confirm_overwrite(src, src))
+            finally:
+                self.gui.messagebox.askyesno = original
+            self.assertEqual(asked, [], "refusal must not offer a Yes")
+
+    def test_the_save_handlers_call_the_guard(self):
+        # Every page that writes a file must go through _confirm_overwrite.
+        with open(self.gui.__file__, encoding="utf-8") as fh:
+                source = fh.read()
+        for handler in ("_do_restore", "_do_enhance", "_save_mix",
+                        "_do_antidetect"):
+            with self.subTest(handler=handler):
+                match = re.search(
+                    rf"def {handler}\(.*?(?=\n    def )", source, re.S)
+                self.assertIsNotNone(match, f"{handler} not found")
+                self.assertIn("_confirm_overwrite", match.group(0),
+                              f"{handler} writes without asking")
+
+    # -- №4: enhancement reports stages like restoration ------------------
+
+    def test_enhance_reports_real_progress_like_restore(self):
+        app = self._app()
+        events = []
+
+        class _Btn:
+            def config(self, **kw):
+                events.append(("btn", kw))
+
+        class _Bar:
+            def config(self, **kw):
+                events.append(("bar", kw))
+
+            def stop(self):
+                pass
+
+        app.enhance_btn = _Btn()
+        app.enhance_pb = _Bar()
+        app.progress_labels = {}
+        app._status = lambda msg, *a, **kw: events.append(
+            ("status", msg, a[0] if a else None))
+        app._end_task = lambda name: events.append(("end", name))
+        app._start_progress = lambda bar: events.append(("start", bar))
+        app._finish_progress = lambda bar: events.append(("finish", bar))
+        app._notify_saved = lambda path, *a, **kw: events.append(
+            ("saved", path))
+        app._ui = lambda fn, *a, **kw: fn(*a, **kw)
+
+        captured = []
+
+        class _FakeRestorer:
+            def __init__(self, inp, out):
+                pass
+
+            def process(self, settings, **kw):
+                captured.append(kw)
+                # The stages come from core.restorer; exercise the wiring.
+                kw["progress"](50, "шум")
+
+        original = self.gui.AudioRestorer
+        self.gui.AudioRestorer = _FakeRestorer
+        try:
+            app._t_enhance("in.wav", "out.wav", {})
+        finally:
+            self.gui.AudioRestorer = original
+
+        self.assertEqual(len(captured), 1)
+        self.assertTrue(callable(captured[0].get("progress")),
+                        "enhance ran without a progress callback")
+        # The callback drives the determinate bar, not a blind spinner.
+        self.assertIn(("bar", {"value": 50}), events)
+        self.assertTrue(any(e[0] == "start" for e in events),
+                        "the bar stayed indeterminate")
+        self.assertTrue(any(e[0] == "finish" for e in events))
+        statuses = [e for e in events if e[0] == "status"]
+        self.assertEqual(statuses[0][1], "Улучшение…")
+        self.assertIs(statuses[0][2], self.Theme.ACCENT_TEXT,
+                      "Н1: plain ACCENT on the BG2 status bar is 3.28:1")
+        self.assertTrue(any(e[0] == "saved" for e in events))
+
+    # -- Н1: no status line uses the low-contrast accent ------------------
+
+    def test_status_lines_never_use_the_low_contrast_accent(self):
+        # Theme.ACCENT on the BG2 status bar measures 3.28:1 — below the
+        # 4.5 WCAG AA floor for text; ACCENT_TEXT measures 8.13:1.
+        with open(self.gui.__file__, encoding="utf-8") as fh:
+                source = fh.read()
+        checked = 0
+        for match in re.finditer(r"self\._status\(", source):
+            depth = 0
+            call = source[match.start():match.start() + 600]
+            for j in range(match.end() - 1, len(source)):
+                if source[j] == "(":
+                    depth += 1
+                elif source[j] == ")":
+                    depth -= 1
+                    if depth == 0:
+                        call = source[match.start():j + 1]
+                        break
+            checked += 1
+            self.assertNotRegex(
+                call, r"Theme\.ACCENT(?!_TEXT)",
+                f"status call at offset {match.start()} uses Theme.ACCENT")
+        self.assertGreater(checked, 30, "the scan found no status calls")
+
+    # -- №14: the saved result has a folder to open -----------------------
+
+    def test_notify_saved_records_the_path_and_offers_the_folder(self):
+        app = self._app()
+        app._last_result = ""
+        opened = []
+        app._open_folder = lambda path, what: opened.append((path, what))
+        # The stubbed askyesno answers Yes.
+        app._notify_saved(os.path.join("work", "out.wav"))
+        self.assertEqual(app._last_result, os.path.join("work", "out.wav"))
+        self.assertEqual(opened, [("work", "результата")])
+
+    def test_declining_the_folder_offer_still_records_the_result(self):
+        app = self._app()
+        app._last_result = ""
+        opened = []
+        app._open_folder = lambda path, what: opened.append((path, what))
+        original = self.gui.messagebox.askyesno
+        self.gui.messagebox.askyesno = lambda *a, **kw: False
+        try:
+            app._notify_saved(os.path.join("work", "out.wav"))
+        finally:
+            self.gui.messagebox.askyesno = original
+        self.assertEqual(app._last_result, os.path.join("work", "out.wav"))
+        self.assertEqual(opened, [])
+
+    def test_menu_action_without_a_result_says_so_in_words(self):
+        app = self._app()
+        app._last_result = ""
+        messages = []
+        opened = []
+        app._status = lambda msg, *a, **kw: messages.append(msg)
+        app._open_folder = lambda path, what: opened.append((path, what))
+        app._open_result_folder()
+        self.assertEqual(opened, [])
+        self.assertEqual(len(messages), 1)
+        self.assertIn("не сохранялся", messages[0])
+
+    def test_ai_folder_result_opens_itself_not_its_parent(self):
+        app = self._app()
+        with tempfile.TemporaryDirectory() as tmp:
+            self.assertEqual(app._result_folder(tmp), tmp)
+            wav = os.path.join(tmp, "vocals.wav")
+            with open(wav, "w", encoding="utf-8"):
+                pass
+            self.assertEqual(app._result_folder(wav), tmp)
+
+    def test_menu_state_tracks_whether_a_result_exists(self):
+        app = self._app()
+        self.assertFalse(app._menu_state()["has_result"])
+        app._last_result = os.path.join("work", "out.wav")
+        self.assertTrue(app._menu_state()["has_result"])
+
+    def test_menu_actions_include_open_result(self):
+        app = self._app()
+        actions = app._menu_actions()
+        self.assertIn("open_result", actions)
+        self.assertTrue(callable(actions["open_result"]))
+
+    def test_the_done_dialogs_all_go_through_the_helper(self):
+        # A bare showinfo("Готово") would drop the folder offer again.
+        with open(self.gui.__file__, encoding="utf-8") as fh:
+                source = fh.read()
+        self.assertNotIn('messagebox.showinfo, "Готово"', source)
+        self.assertGreaterEqual(source.count("self._notify_saved"), 5)
+
+    # -- №5: one name for the antidetect page -----------------------------
+
+    def test_the_antidetect_page_has_one_name(self):
+        titles = [page[1] for page in self.gui.AudioEnhancerGUI.PAGES]
+        self.assertIn("✨ Постобработка (антидетект)", titles)
+        with open(self.gui.__file__, encoding="utf-8") as fh:
+                source = fh.read()
+        self.assertNotIn("Дополнительная постобработка", source,
+                         "the header still uses a second name")
