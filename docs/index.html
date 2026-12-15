@@ -1,0 +1,357 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Audio Restorer + AI — восстановление аудио, мастеринг и разделение на стемы</title>
+<meta name="description" content="Десктопное Python-приложение: шумоподавление, EQ и лимитер, автомастеринг, анализ LUFS, разделение Demucs на стемы, измерение комнаты. Локально, без облака.">
+<meta property="og:title" content="Audio Restorer + AI">
+<meta property="og:description" content="Восстановление аудио, автомастеринг, анализ и разделение на стемы — локально, на Python.">
+<meta property="og:type" content="website">
+<style>
+  :root {
+    --bg: #0b0b12;
+    --bg2: #12121c;
+    --surface: #171726;
+    --surface2: #1f1f33;
+    --entry: #101019;
+    --accent: #3b5bdb;
+    --accent-hover: #4263eb;
+    --accent-text: #91a7ff;
+    --success: #20c997;
+    --fg: #e9ecef;
+    --fg-dim: #8c96ab;
+    --border: #272740;
+    --radius: 10px;
+  }
+  * { box-sizing: border-box; }
+  html { scroll-behavior: smooth; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--fg);
+    font-family: "Segoe UI", system-ui, -apple-system, sans-serif;
+    font-size: 16px;
+    line-height: 1.6;
+  }
+  a { color: var(--accent-text); text-decoration: none; }
+  a:hover { text-decoration: underline; }
+  .wrap { max-width: 1060px; margin: 0 auto; padding: 0 24px; }
+
+  header {
+    position: sticky; top: 0; z-index: 10;
+    background: rgba(11, 11, 18, 0.92);
+    backdrop-filter: blur(8px);
+    border-bottom: 1px solid var(--border);
+  }
+  .nav { display: flex; align-items: center; gap: 20px; padding: 14px 24px; max-width: 1060px; margin: 0 auto; flex-wrap: wrap; }
+  .brand { font-weight: 700; font-size: 17px; color: var(--fg); }
+  .brand:hover { text-decoration: none; }
+  .nav-links { display: flex; gap: 18px; flex: 1; flex-wrap: wrap; }
+  .nav-links a { color: var(--fg-dim); font-size: 14.5px; }
+  .nav-links a:hover { color: var(--fg); text-decoration: none; }
+
+  .btn {
+    display: inline-block;
+    background: var(--accent);
+    color: #fff;
+    padding: 11px 22px;
+    border-radius: var(--radius);
+    font-weight: 600;
+    font-size: 15.5px;
+    border: 1px solid transparent;
+  }
+  .btn:hover { background: var(--accent-hover); text-decoration: none; color: #fff; }
+  .btn-ghost { background: transparent; border-color: var(--border); color: var(--fg); }
+  .btn-ghost:hover { background: var(--surface2); color: var(--fg); }
+  .btn-sm { padding: 8px 16px; font-size: 14px; }
+
+  .hero { padding: 72px 0 48px; }
+  .hero h1 { font-size: clamp(30px, 5vw, 44px); line-height: 1.2; margin: 0 0 14px; }
+  .hero .lead { font-size: 18.5px; color: var(--fg-dim); max-width: 720px; margin: 0 0 28px; }
+  .hero .cta { display: flex; gap: 14px; flex-wrap: wrap; align-items: center; }
+  .hero .ver { color: var(--fg-dim); font-size: 14px; }
+
+  h2 { font-size: 26px; margin: 0 0 8px; }
+  .section { padding: 44px 0; }
+  .section + .section { border-top: 1px solid var(--border); }
+  .section-sub { color: var(--fg-dim); margin: 0 0 28px; max-width: 760px; }
+
+  .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 16px; }
+  .card {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    padding: 18px 20px;
+  }
+  .card h3 { margin: 0 0 6px; font-size: 16.5px; }
+  .card p { margin: 0; color: var(--fg-dim); font-size: 14.5px; }
+
+  .shots { display: grid; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); gap: 18px; }
+  figure { margin: 0; }
+  figure img {
+    width: 100%; height: auto; display: block;
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    background: var(--bg2);
+  }
+  figcaption { color: var(--fg-dim); font-size: 13.5px; padding: 7px 2px 0; }
+
+  .steps { counter-reset: step; display: grid; gap: 14px; max-width: 760px; }
+  .step {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    padding: 16px 20px 16px 58px;
+    position: relative;
+  }
+  .step::before {
+    counter-increment: step;
+    content: counter(step);
+    position: absolute; left: 16px; top: 16px;
+    width: 28px; height: 28px;
+    background: var(--accent); color: #fff;
+    border-radius: 50%;
+    display: flex; align-items: center; justify-content: center;
+    font-weight: 700; font-size: 14px;
+  }
+  .step b { display: block; margin-bottom: 2px; }
+  .step p { margin: 0; color: var(--fg-dim); font-size: 14.5px; }
+  code, kbd {
+    background: var(--entry);
+    border: 1px solid var(--border);
+    border-radius: 5px;
+    padding: 1px 6px;
+    font-family: Consolas, "Cascadia Mono", monospace;
+    font-size: 0.92em;
+  }
+  kbd { padding: 2px 7px; }
+
+  .stats { display: flex; gap: 16px; flex-wrap: wrap; margin-top: 6px; }
+  .stat {
+    background: var(--bg2);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    padding: 14px 22px;
+    text-align: center;
+    min-width: 150px;
+  }
+  .stat .num { font-size: 26px; font-weight: 700; color: var(--accent-text); display: block; }
+  .stat .lbl { color: var(--fg-dim); font-size: 13.5px; }
+
+  .doclinks { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 12px; }
+  .doclink {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    padding: 14px 18px;
+    display: block;
+    color: var(--fg);
+  }
+  .doclink:hover { background: var(--surface2); text-decoration: none; }
+  .doclink b { display: block; font-size: 15px; }
+  .doclink span { color: var(--fg-dim); font-size: 13.5px; }
+
+  footer {
+    border-top: 1px solid var(--border);
+    background: var(--bg2);
+    padding: 30px 0;
+    color: var(--fg-dim);
+    font-size: 14px;
+  }
+  footer .wrap { display: flex; justify-content: space-between; gap: 16px; flex-wrap: wrap; }
+
+  @media (max-width: 640px) {
+    .hero { padding: 44px 0 32px; }
+    .nav-links { order: 3; width: 100%; }
+  }
+</style>
+</head>
+<body>
+
+<header>
+  <nav class="nav">
+    <a class="brand" href="#">🎵 Audio Restorer + AI</a>
+    <div class="nav-links">
+      <a href="#features">Возможности</a>
+      <a href="#screenshots">Скриншоты</a>
+      <a href="#start">Быстрый старт</a>
+      <a href="#docs">Документация</a>
+    </div>
+    <a class="btn btn-sm" href="https://github.com/sintserau-dotcom/Enchancer_audio/releases/latest">Скачать</a>
+  </nav>
+</header>
+
+<main>
+  <section class="hero wrap">
+    <h1>Восстановление аудио, мастеринг<br>и разделение на стемы — локально</h1>
+    <p class="lead">
+      Десктопное приложение на Python: мягкое шумоподавление, EQ и лимитер,
+      автомастеринг в один клик, анализ LUFS, разделение Demucs на 4–6 стемов
+      и измерение комнаты по самой записи. Без облака — всё считается на вашей машине.
+    </p>
+    <div class="cta">
+      <a class="btn" href="https://github.com/sintserau-dotcom/Enchancer_audio/releases/latest">Скачать v0.10.0</a>
+      <a class="btn btn-ghost" href="https://github.com/sintserau-dotcom/Enchancer_audio">Исходники на GitHub</a>
+      <span class="ver">Windows · Python 3.11+ · <a href="https://github.com/sintserau-dotcom/Enchancer_audio/releases/tag/v0.9.0">есть версия для Android</a></span>
+    </div>
+  </section>
+
+  <section class="section" id="features">
+    <div class="wrap">
+      <h2>Возможности</h2>
+      <p class="section-sub">Один инструмент вместо цепочки: от чистки записи до готового мастер-файла.</p>
+      <div class="grid">
+        <div class="card">
+          <h3>🧹 Восстановление</h3>
+          <p>Шумоподавление мягким спектральным гейтом по профилю тишины: тихие детали не выключаются, в отличие от бинарной маски. Noise gate, de-esser, EQ, компрессия, reverb и прозрачный лимитер.</p>
+        </div>
+        <div class="card">
+          <h3>✨ Улучшение</h3>
+          <p>Тот же тракт обработки с готовыми пресетами под задачу — «Голос · подкаст», «Запись с телефона», «Музыка · бережно» и другие. Пресет меняет только параметры своей вкладки.</p>
+        </div>
+        <div class="card">
+          <h3>🎚 Автомастеринг</h3>
+          <p>Нормализация к цели LUFS и true peak с 4× oversampling за один запуск. Исходник не перезаписывается; если потолок мешает достичь цели — сохраняется безопасный более тихий уровень.</p>
+        </div>
+        <div class="card">
+          <h3>📊 Анализ трека</h3>
+          <p>Спектральный баланс, sample peak, RMS, стереоширина, LUFS/LRA по BS.1770 и EBU R 128. Тональные рекомендации по EQ с порогами, откалиброванными на 17 реальных треках.</p>
+        </div>
+        <div class="card">
+          <h3>🔬 AI-разделение</h3>
+          <p>Demucs делит трек на 4 стема (vocals, drums, bass, other) или 6 — с гитарой и фортепиано. Микшер сводит все шесть дорожек и честно сообщает, сколько дБ снято с микса.</p>
+        </div>
+        <div class="card">
+          <h3>🎛 Постобработка (антидетект)</h3>
+          <p>Ресемплинг, микроизменения pitch/tempo, лёгкая окраска, room tone, стерео-вариации, vinyl texture и dither — отдельные творческие эффекты, экспорт в новый WAV 24-bit.</p>
+        </div>
+        <div class="card">
+          <h3>🏠 Комната и шум</h3>
+          <p>Измерение RT60 по самой записи — без свипа и импульсного отклика. Если измерение доказано, хвост сокращается; на сухой записи приложение откажется и не изменит файл. Карта уверенности и проверка шума двумя способами.</p>
+        </div>
+        <div class="card">
+          <h3>🤖 MCP-сервер</h3>
+          <p>Необязательный локальный сервер по stdio: анализ, консервативное восстановление и мастеринг из MCP-клиента. Аудио остаётся на машине — агент получает измерения и путь к результату.</p>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section class="section" id="screenshots">
+    <div class="wrap">
+      <h2>Скриншоты</h2>
+      <p class="section-sub">Настоящее окно с Windows-раннера CI, экран 1024×768. Десять кадров — все страницы и открытое меню.</p>
+      <div class="shots">
+        <figure>
+          <img src="screenshots/gui-restore.png" alt="Вкладка «Восстановление»: параметры обработки, пресеты-плитки, прогресс внизу страницы" loading="lazy">
+          <figcaption>Восстановление — параметры, плитки пресетов, прогресс</figcaption>
+        </figure>
+        <figure>
+          <img src="screenshots/gui-enhance.png" alt="Вкладка «Улучшение»: ползунки обработки и пресеты" loading="lazy">
+          <figcaption>Улучшение — готовые наборы под задачу</figcaption>
+        </figure>
+        <figure>
+          <img src="screenshots/gui-auto_master.png" alt="Вкладка «Автомастеринг»: цель LUFS и потолок true peak" loading="lazy">
+          <figcaption>Автомастеринг — цель LUFS и потолок в один клик</figcaption>
+        </figure>
+        <figure>
+          <img src="screenshots/gui-analyze.png" alt="Вкладка «Анализ»: спектрограмма и метрики громкости" loading="lazy">
+          <figcaption>Анализ — спектр, LUFS/LRA, стереоширина</figcaption>
+        </figure>
+        <figure>
+          <img src="screenshots/gui-player.png" alt="Вкладка «Прослушивание»: A/B-сравнение исходника и результата" loading="lazy">
+          <figcaption>Прослушивание — A/B-сравнение исходника и результата</figcaption>
+        </figure>
+        <figure>
+          <img src="screenshots/gui-mix.png" alt="Вкладка «Сведение»: шесть дорожек стемов Demucs" loading="lazy">
+          <figcaption>Сведение — все шесть стемов Demucs</figcaption>
+        </figure>
+        <figure>
+          <img src="screenshots/gui-ai.png" alt="Вкладка AI-разделения: выбор модели и стемов" loading="lazy">
+          <figcaption>AI-разделение — модели на 4 и 6 стемов</figcaption>
+        </figure>
+        <figure>
+          <img src="screenshots/gui-antidetect.png" alt="Вкладка «Постобработка (антидетект)»: ресемплинг, pitch, окраска, vinyl" loading="lazy">
+          <figcaption>Постобработка (антидетект) — творческие эффекты</figcaption>
+        </figure>
+        <figure>
+          <img src="screenshots/gui-system.png" alt="Вкладка «Система»: проверка окружения и зависимостей" loading="lazy">
+          <figcaption>Система — проверка окружения одной кнопкой</figcaption>
+        </figure>
+        <figure>
+          <img src="screenshots/gui-menu.png" alt="Открытое меню приложения с пунктами Файл, Запуск, Инструменты, Сервис, Справка" loading="lazy">
+          <figcaption>Меню — доступно с клавиатуры (F10)</figcaption>
+        </figure>
+      </div>
+    </div>
+  </section>
+
+  <section class="section" id="start">
+    <div class="wrap">
+      <h2>Быстрый старт</h2>
+      <p class="section-sub">Единственная предварительная установка — Python 3.11+ с компонентом Tcl/Tk.</p>
+      <div class="steps">
+        <div class="step">
+          <b>Откройте <code>run.bat</code> двойным щелчком</b>
+          <p>Скрипт сам создаст виртуальное окружение, установит зависимости и запустит приложение. Из PowerShell — тот же сценарий через <code>start.ps1</code>.</p>
+        </div>
+        <div class="step">
+          <b>Дождитесь первого запуска</b>
+          <p>Первый запуск может занять время из-за PyTorch; при первом разделении Demucs отдельно скачает выбранную модель. Нужен интернет и несколько гигабайт места.</p>
+        </div>
+        <div class="step">
+          <b>Перетащите файл в окно — и запускайте</b>
+          <p>Файл подставится во «Вход» и «Выход». Все настройки, пресеты и папки сохраняются между запусками.</p>
+        </div>
+      </div>
+      <div class="stats" style="margin-top: 26px;">
+        <div class="stat"><span class="num">285</span><span class="lbl">тестов, CI зелёный</span></div>
+        <div class="stat"><span class="num">16.5:1</span><span class="lbl">контраст основного текста</span></div>
+        <div class="stat"><span class="num">24-bit</span><span class="lbl">WAV-экспорт с дизерингом</span></div>
+        <div class="stat"><span class="num">0</span><span class="lbl">файлов уходит в облако</span></div>
+      </div>
+    </div>
+  </section>
+
+  <section class="section" id="docs">
+    <div class="wrap">
+      <h2>Документация</h2>
+      <p class="section-sub">Подробности — в репозитории.</p>
+      <div class="doclinks">
+        <a class="doclink" href="https://github.com/sintserau-dotcom/Enchancer_audio/blob/main/docs/INSTALLATION.md">
+          <b>Установка и запуск</b><span>Требования, ручная установка, тесты</span>
+        </a>
+        <a class="doclink" href="https://github.com/sintserau-dotcom/Enchancer_audio/blob/main/docs/PROGRAM_DESCRIPTION.md">
+          <b>Описание программы</b><span>Каждый модуль и каждое измерение — с числами</span>
+        </a>
+        <a class="doclink" href="https://github.com/sintserau-dotcom/Enchancer_audio/blob/main/docs/MCP_SERVER.md">
+          <b>MCP-сервер</b><span>Настройка клиента, инструменты, ограничения</span>
+        </a>
+        <a class="doclink" href="https://github.com/sintserau-dotcom/Enchancer_audio/blob/main/docs/ANDROID.md">
+          <b>Версия для Android</b><span>Измерение комнаты на телефоне, сверка с десктопом</span>
+        </a>
+        <a class="doclink" href="https://github.com/sintserau-dotcom/Enchancer_audio/blob/main/docs/UX_AUDIT_2.md">
+          <b>UX-аудит</b><span>Эвристики Нильсена, доступность, бэклог</span>
+        </a>
+        <a class="doclink" href="https://github.com/sintserau-dotcom/Enchancer_audio/blob/main/CHANGELOG.md">
+          <b>История изменений</b><span>От v0.1.0 до v0.10.0</span>
+        </a>
+      </div>
+    </div>
+  </section>
+</main>
+
+<footer>
+  <div class="wrap">
+    <span>Audio Restorer + AI — локальная обработка аудио на Python.</span>
+    <span>
+      <a href="https://github.com/sintserau-dotcom/Enchancer_audio">GitHub</a> ·
+      <a href="https://github.com/sintserau-dotcom/Enchancer_audio/releases">Релизы</a> ·
+      <a href="https://github.com/sintserau-dotcom/Enchancer_audio/issues">Issues</a>
+    </span>
+  </div>
+</footer>
+
+</body>
+</html>
