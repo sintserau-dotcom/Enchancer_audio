@@ -164,7 +164,8 @@ SAVE_PAGES = ("restore", "enhance", "auto_master", "mix", "antidetect")
 RESET_PAGES = ("restore", "enhance")
 
 
-def menu_state(page, busy=False, can_stop=False, has_file=True):
+def menu_state(page, busy=False, can_stop=False, has_file=True,
+               has_result=True):
     """What the menu should enable while ``page`` is open.
 
     The menu used to list "Запустить" and "Сохранить" on every tab and only
@@ -179,6 +180,7 @@ def menu_state(page, busy=False, can_stop=False, has_file=True):
         "busy": bool(busy),
         "can_stop": bool(can_stop),
         "has_file": bool(has_file),
+        "has_result": bool(has_result),
     }
 
 
@@ -218,7 +220,8 @@ def menu_entries(actions, recent_files=None, on_open_recent=None, state=None):
     * ``can_reset`` — the page has defaults to return to;
     * ``busy``      — a task is running (run/save are greyed);
     * ``can_stop``  — a running task can actually be stopped;
-    * ``has_file``  — a file is selected, so analysis tools apply.
+    * ``has_file``  — a file is selected, so analysis tools apply;
+    * ``has_result`` — a result has been saved, so its folder exists.
     """
     state = state or {}
     busy = bool(state.get("busy", False))
@@ -227,6 +230,7 @@ def menu_entries(actions, recent_files=None, on_open_recent=None, state=None):
     can_reset = state.get("can_reset", True) and not busy
     can_stop = bool(state.get("can_stop", False)) and busy
     has_file = state.get("has_file", True)
+    has_result = state.get("has_result", True)
     can_check = not busy
 
     file_entries = [
@@ -235,6 +239,8 @@ def menu_entries(actions, recent_files=None, on_open_recent=None, state=None):
         ("cascade", "Недавние",
          recent_submenu(recent_files, on_open_recent,
                         actions.get("clear_recent"))),
+        ("command", "Открыть папку с результатом",
+         actions.get("open_result"), has_result),
         ("separator",),
         ("command", _with_accel("Выход", "<Control-q>"),
          actions.get("quit"), True),

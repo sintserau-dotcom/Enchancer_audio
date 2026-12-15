@@ -336,6 +336,9 @@ class AudioEnhancerGUI:
         self._ui_queue = queue.Queue()
         self._closing = False
         self._system_check_running = False
+        # Folder of the newest saved result, for «Файл → Открыть папку с
+        # результатом» (№14). Empty until the first save.
+        self._last_result = ""
 
         # ══ СТРОИТЬ UI ТОЛЬКО ПОСЛЕ ВСЕХ ПЕРЕМЕННЫХ ══
         self._build_ui()
@@ -602,7 +605,9 @@ class AudioEnhancerGUI:
         can_stop = any(not token.cancelled
                        for token in getattr(self, "_cancel_tokens", {}).values())
         return menu_state(page, busy=busy, can_stop=can_stop,
-                          has_file=self._has_any_file())
+                          has_file=self._has_any_file(),
+                          has_result=bool(
+                              getattr(self, "_last_result", "")))
 
     def _has_any_file(self):
         """True when a file is picked anywhere the analysis tools can read."""
@@ -670,6 +675,7 @@ class AudioEnhancerGUI:
             "open_logs": lambda: self._open_folder(
                 os.path.join(os.path.dirname(os.path.dirname(
                     os.path.abspath(__file__))), "logs"), "логов"),
+            "open_result": self._open_result_folder,
             "shortcuts": self._show_shortcuts,
             "about": self._show_about,
             "quit": self._on_close,
@@ -697,6 +703,35 @@ class AudioEnhancerGUI:
                 f"Папка {what}", f"{path}\n\nОткрыть автоматически не "
                 f"удалось ({exc}). Путь скопирован выше.")
 
+    def _result_folder(self, path):
+        """The folder to open for a saved result: the path itself when it is
+        a directory (AI stems), the parent when it is a file."""
+        return path if os.path.isdir(path) else (os.path.dirname(path) or ".")
+
+    def _notify_saved(self, path, extra="", label="Сохранено"):
+        """Report a finished save and offer to open its folder (№14).
+
+        A bare showinfo ended the flow with nowhere to go next; asking
+        «Открыть папку?» here plus «Файл → Открыть папку с результатом»
+        in the menu gives the result a destination.
+        """
+        self._last_result = path
+        text = f"{label}:\n{path}"
+        if extra:
+            text += f"\n\n{extra}"
+        if messagebox.askyesno(
+                "Готово", f"{text}\n\nОткрыть папку с результатом?"):
+            self._open_folder(self._result_folder(path), "результата")
+
+    def _open_result_folder(self):
+        """Menu action: open the folder of the last saved result (№14)."""
+        path = getattr(self, "_last_result", "")
+        if not path:
+            self._status("Пока нечего открывать — результат ещё не сохранялся",
+                         Theme.WARN)
+            return
+        self._open_folder(self._result_folder(path), "результата")
+
     def _show_shortcuts(self):
         messagebox.showinfo(
             "Горячие клавиши",
@@ -722,7 +757,7 @@ class AudioEnhancerGUI:
         self.input_path.set(path)
         self.output_path.set(os.path.splitext(path)[0] + "_restored.wav")
         self.notebook.select(0)
-        self._status(f"Выбран: {os.path.basename(path)}", Theme.ACCENT)
+        self._status(f"Выбран: {os.path.basename(path)}", Theme.ACCENT_TEXT)
 
     def _clear_recent(self):
         self._settings["recent_files"] = []
@@ -1206,7 +1241,7 @@ class AudioEnhancerGUI:
         ("ai_frame", "🤖 AI Стемы", "ai", "🎧 Прослушивание"),
         ("mix_frame", "🎛 Сведение", "mix", "🎧 Прослушивание"),
         ("analyze_frame", "🔍 Анализ", "analyze", "🔬 Инструменты"),
-        ("ad_frame", "✨ Постобработка", "antidetect", "🔬 Инструменты"),
+        ("ad_frame", "✨ Постобработка (антидетект)", "antidetect", "🔬 Инструменты"),
         ("system_frame", "🧪 Система", "system", "⚙ Система"),
     ]
 
@@ -1791,7 +1826,7 @@ class AudioEnhancerGUI:
         self.auto_master_btn.config(state=tk.DISABLED)
         self.auto_master_ab_btn.config(state=tk.DISABLED)
         self._show_auto_master_progress()
-        self._status("Измеряю громкость и создаю WAV-мастер…", Theme.ACCENT)
+        self._status("Измеряю громкость и создаю WAV-мастер…", Theme.ACCENT_TEXT)
         threading.Thread(
             target=self._t_auto_master,
             args=(source, output, target_lufs, true_peak_ceiling),
@@ -1955,7 +1990,7 @@ class AudioEnhancerGUI:
         self._rteq_loading = True
         self._rteq_load_callbacks = [on_loaded] if on_loaded else []
         self.rteq_file_lbl.config(text=f"⏳ {os.path.basename(path)}")
-        self._status("Загрузка аудио для превью…", Theme.ACCENT)
+        self._status("Загрузка аудио для превью…", Theme.ACCENT_TEXT)
         threading.Thread(target=self._rteq_load_bg, args=(path,), daemon=True).start()
 
     def _rteq_load_bg(self, path):
@@ -2578,7 +2613,7 @@ class AudioEnhancerGUI:
         c = ttk.Frame(self.ad_frame, padding=(18, 14, 18, 12))
         c.pack(fill=tk.BOTH, expand=True)
 
-        ttk.Label(c, text="Дополнительная постобработка",
+        ttk.Label(c, text="Постобработка (антидетект)",
                   style="Header.TLabel").pack(anchor=tk.W)
         ttk.Label(
             c,
@@ -2919,7 +2954,7 @@ class AudioEnhancerGUI:
                 "таблице ниже; чтобы увидеть волны и спектры, установите "
                 "пакет matplotlib.")
             return
-        self._status("Анализирую…", Theme.ACCENT)
+        self._status("Анализирую…", Theme.ACCENT_TEXT)
         threading.Thread(target=self._analysis_bg, args=(o, p), daemon=True).start()
 
     def _analysis_bg(self, orig_path, proc_path):
@@ -3063,6 +3098,27 @@ class AudioEnhancerGUI:
             )
         return None
 
+    def _confirm_overwrite(self, out, source=None):
+        """False when ``out`` must not be written as-is.
+
+        Two guards, both learned from auto mastering: a result that points
+        at any of the sources (one path or a list) is refused outright —
+        the original would be lost — and an existing file needs an explicit
+        Yes, so nothing the user already has is overwritten silently.
+        """
+        sources = [source] if isinstance(source, str) else list(source or ())
+        for src in sources:
+            if src and os.path.abspath(out) == os.path.abspath(src):
+                messagebox.showwarning(
+                    "Результат должен быть отдельным файлом; "
+                    "источник не перезаписывается.")
+                return False
+        if os.path.exists(out) and not messagebox.askyesno(
+                "Перезаписать файл?",
+                f"Файл уже существует:\n{out}\n\nЗаменить его?"):
+            return False
+        return True
+
     def _do_restore(self):
         inp = self.input_path.get()
         if not inp or not os.path.exists(inp):
@@ -3079,6 +3135,8 @@ class AudioEnhancerGUI:
         if not out:
             out = os.path.splitext(inp)[0] + "_restored.wav"
             self.output_path.set(out)
+        if not self._confirm_overwrite(out, inp):
+            return
         settings = {
             "noise_reduction": self.noise_reduction.get(),
             "noise_prop": self.noise_prop.get(),
@@ -3102,7 +3160,7 @@ class AudioEnhancerGUI:
         try:
             self._ui(self.restore_btn.config, state=tk.DISABLED)
             self._ui(self._start_progress, self.restore_pb)
-            self._status("Восстановление…", Theme.ACCENT)
+            self._status("Восстановление…", Theme.ACCENT_TEXT)
             restorer = AudioRestorer(inp, out)
             restorer.process(
                 settings, output_subtype="PCM_24",
@@ -3122,13 +3180,13 @@ class AudioEnhancerGUI:
                 )
             else:
                 self._status("Готово ✓", Theme.SUCCESS)
-                detail = f"Сохранено:\n{out}"
+                extra = ""
                 if report.get("applied"):
-                    detail += (
-                        f"\n\nПрофиль шума: {report.get('coverage', 0) * 100:.0f}% "
+                    extra = (
+                        f"Профиль шума: {report.get('coverage', 0) * 100:.0f}% "
                         f"длительности, сила {report.get('prop_decrease', 0):.2f}."
                     )
-                self._ui(messagebox.showinfo, "Готово", detail)
+                self._ui(self._notify_saved, out, extra)
         except Exception as e:
             LOGGER.exception("Restore failed")
             self._status(f"Ошибка: {e}", Theme.DANGER)
@@ -3150,6 +3208,8 @@ class AudioEnhancerGUI:
         if not out:
             out = os.path.splitext(inp)[0] + "_enhanced.wav"
             self.output_path.set(out)
+        if not self._confirm_overwrite(out, inp):
+            return
         settings = {
             "noise_reduction": False, "gate_enabled": False,
             "gate_threshold": -80, "gate_ratio": 2,
@@ -3165,18 +3225,21 @@ class AudioEnhancerGUI:
     def _t_enhance(self, inp, out, settings):
         try:
             self._ui(self.enhance_btn.config, state=tk.DISABLED)
-            self._ui(self._show_pb, self.enhance_pb)
-            self._status("Улучшение…", Theme.ACCENT)
-            AudioRestorer(inp, out).process(settings)
+            self._ui(self._start_progress, self.enhance_pb)
+            self._status("Улучшение…", Theme.ACCENT_TEXT)
+            AudioRestorer(inp, out).process(
+                settings,
+                progress=lambda percent, msg=None: self._update_progress(
+                    self.enhance_pb, percent, msg))
             self._status("Готово ✓", Theme.SUCCESS)
-            self._ui(messagebox.showinfo, "Готово", f"Сохранено:\n{out}")
+            self._ui(self._notify_saved, out)
         except Exception as e:
             LOGGER.exception("Enhance failed")
             self._status(f"Ошибка: {e}", Theme.DANGER)
             self._ui(messagebox.showerror, "Ошибка", str(e))
         finally:
             self._end_task("enhance")
-            self._ui(self._hide_pb, self.enhance_pb)
+            self._ui(self._finish_progress, self.enhance_pb)
             self._ui(self.enhance_btn.config, state=tk.NORMAL)
 
     def _do_ai(self):
@@ -3223,7 +3286,7 @@ class AudioEnhancerGUI:
             self._ui(self._clear_log)
             self._ui(self._log, f"═══ Demucs: {model} ═══")
             self._ui(self._log, f"Файл: {ai_in}")
-            self._status("AI разделение…", Theme.ACCENT)
+            self._status("AI разделение…", Theme.ACCENT_TEXT)
 
             result = AIStemSeparator(ai_in, ai_out).separate(
                 model_name=model,
@@ -3231,7 +3294,7 @@ class AudioEnhancerGUI:
                 cancel=token)
 
             self._status("Разделение завершено ✓", Theme.SUCCESS)
-            self._ui(messagebox.showinfo, "Готово", f"Файлы:\n{result}")
+            self._ui(self._notify_saved, result, label="Файлы в папке")
         except Cancelled:
             # A deliberate stop is not an error: report it as an outcome.
             self._ui(self._log, "\n⏹ Разделение отменено пользователем.")
@@ -3373,6 +3436,8 @@ class AudioEnhancerGUI:
                 "на этой вкладке.")
             return
         stem_paths, stem_volumes = self._collect_mix_settings()
+        if not self._confirm_overwrite(out, stem_paths):
+            return
         if not self._begin_task("mix"):
             return
         threading.Thread(
@@ -3384,19 +3449,19 @@ class AudioEnhancerGUI:
     def _save_mix_thread(self, stem_paths, stem_volumes, out):
         try:
             self._ui(self._show_pb, self.mix_pb)
-            self._status("Сведение…", Theme.ACCENT)
+            self._status("Сведение…", Theme.ACCENT_TEXT)
             audio, sr, headroom_db = self._mix_stems(stem_paths, stem_volumes)
             write_audio(out, audio, sr, subtype="PCM_24", dither=True)
             self._status("Микс сохранён ✓", Theme.SUCCESS)
-            detail = f"Сохранено:\n{out}\n\nФормат: WAV PCM 24-bit"
+            extra = "Формат: WAV PCM 24-bit"
             if headroom_db < -0.1:
-                detail += (
+                extra += (
                     f"\n\nСумма стемов превышала 0 дБ, поэтому весь микс "
                     f"уменьшен на {-headroom_db:.1f} дБ с сохранением баланса. "
                     "Если тихая партия стала слишком тихой, поднимите её ползунок "
                     "и сохраните снова."
                 )
-            self._ui(messagebox.showinfo, "Готово", detail)
+            self._ui(self._notify_saved, out, extra)
         except Exception as e:
             self._status(f"Ошибка: {e}", Theme.DANGER)
             self._ui(messagebox.showerror, "Ошибка", str(e))
@@ -3420,7 +3485,7 @@ class AudioEnhancerGUI:
         try:
             self._ui(self.analyze_btn.config, state=tk.DISABLED)
             self._ui(self._show_pb, self.analyze_pb)
-            self._status("Анализирую трек…", Theme.ACCENT)
+            self._status("Анализирую трек…", Theme.ACCENT_TEXT)
 
             results = TrackAnalyzer(path).analyze()
             self._suggested = results.get('suggested_settings')
@@ -3598,6 +3663,8 @@ class AudioEnhancerGUI:
         if not out:
             out = os.path.splitext(inp)[0] + "_postprocessed.wav"
             self.ad_output.set(out)
+        if not self._confirm_overwrite(out, inp):
+            return
         settings = collect_postprocess_settings(lambda name: getattr(self, name).get())
         if not self._begin_task("antidetect"):
             return
@@ -3626,7 +3693,7 @@ class AudioEnhancerGUI:
                               self.ad_log.see(tk.END)))
             self._status("Постобработка завершена ✓", Theme.SUCCESS)
             self._ui(self.ad_status.config, text="✓ Готово")
-            self._ui(messagebox.showinfo, "Готово", f"Сохранено:\n{out}")
+            self._ui(self._notify_saved, out)
 
         except Exception as e:
             LOGGER.exception("Audio post-processing failed")
@@ -3889,7 +3956,7 @@ class AudioEnhancerGUI:
                                 channels_first=True, dither=True)
                     self._status(f"Сохранено без эха: {os.path.basename(out)}",
                                  Theme.SUCCESS)
-                    self._ui(messagebox.showinfo, "Готово", f"Сохранено:\n{out}")
+                    self._ui(self._notify_saved, out)
                 except Exception as exc:
                     LOGGER.exception("Dereverb failed")
                     self._ui(messagebox.showerror, "Ошибка", str(exc))
